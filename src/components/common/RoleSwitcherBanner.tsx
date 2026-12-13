@@ -1,6 +1,6 @@
 import React from 'react';
 import { UserRole } from '../../types';
-import { RotateCcw, ShieldCheck, Sparkles } from 'lucide-react';
+import { RotateCcw } from 'lucide-react';
 import { storageAdapter } from '../../services/storageAdapter';
 
 interface RoleSwitcherBannerProps {
@@ -11,6 +11,10 @@ interface RoleSwitcherBannerProps {
   onShowToast: (msg: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
 }
 
+/**
+ * Temporary development-only role switcher for testing portals without backend auth.
+ * Gated by import.meta.env.DEV / VITE_DEMO_MODE so it can be disabled cleanly once auth is live.
+ */
 export const RoleSwitcherBanner: React.FC<RoleSwitcherBannerProps> = ({
   currentRole,
   isDemoMode,
@@ -23,88 +27,75 @@ export const RoleSwitcherBanner: React.FC<RoleSwitcherBannerProps> = ({
   }
 
   const handleReset = () => {
-    if (window.confirm('Reset demo baseline data? Note: All your custom user-created donations and accounts will be safely preserved.')) {
+    if (
+      window.confirm(
+        'Reset demo baseline data? Your custom donations and registered accounts will be kept.'
+      )
+    ) {
       storageAdapter.resetDemoData();
       onSelectRole('public');
-      onShowToast('Demo data refreshed. Custom created donations and registered user accounts were preserved.', 'info');
+      onShowToast('Demo data reset. Custom donations and registered accounts were kept.', 'info');
     }
   };
 
+  const roles: { id: UserRole; label: string }[] = [
+    { id: 'public', label: 'Public' },
+    { id: 'donor', label: 'Donor' },
+    { id: 'ngo', label: 'NGO' },
+    { id: 'volunteer', label: 'Volunteer' },
+  ];
+
   return (
-    <div className="bg-[#183D2B] text-[#F7F6F0] border-b border-[#2D5A42] px-3 sm:px-4 py-2 text-xs">
-      <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-2.5">
-        <div className="flex items-center gap-2 flex-wrap justify-center sm:justify-start">
-          <span className="font-semibold tracking-wider uppercase text-[10px] text-[#A3B899] flex items-center gap-1.5">
-            <ShieldCheck className="w-3.5 h-3.5 text-[#C77A54]" />
-            Evaluation Sandbox
+    <div
+      aria-label="Development Role Switcher"
+      className="bg-[#252923] text-[#F7F6F0] border-b border-[#3A4037] px-3 sm:px-6 py-1.5 text-[11px]"
+    >
+      <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-[#D3DECD]">
+          <span className="font-mono uppercase tracking-wider text-[10px] text-[#A3B899] font-semibold">
+            Dev Switcher
           </span>
-          <span className="text-[#A3B899] hidden sm:inline">·</span>
-          {isDemoMode ? (
-            <span className="bg-[#254F38] text-[#D3DECD] px-2 py-0.5 rounded text-[10px] font-mono">
-              Demo Persona: {activeUserName || 'Curated Persona'}
-            </span>
-          ) : activeUserName ? (
-            <span className="bg-[#C77A54]/30 text-amber-200 border border-amber-300/30 px-2 py-0.5 rounded text-[10px] font-mono">
-              Live: {activeUserName}
-            </span>
-          ) : (
-            <span className="text-[#E8EDE2] hidden sm:inline">
-              Switch perspective:
-            </span>
+          {activeUserName && (
+            <>
+              <span className="text-[#50544C]">·</span>
+              <span className="text-[#F7F6F0] truncate max-w-[180px] sm:max-w-xs">
+                {isDemoMode ? `Demo: ${activeUserName}` : activeUserName}
+              </span>
+            </>
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 flex-wrap justify-center">
-          <button
-            onClick={() => onSelectRole('public')}
-            className={`min-h-[36px] px-2.5 py-1.5 rounded text-[11px] sm:text-xs transition-colors focus-visible:ring-2 focus-visible:ring-[#F7F6F0] focus-visible:outline-none ${
-              currentRole === 'public'
-                ? 'bg-[#F7F6F0] text-[#183D2B] font-semibold shadow-xs'
-                : 'text-[#E8EDE2] hover:bg-[#254F38]'
-            }`}
-          >
-            Public Editorial
-          </button>
-          <button
-            onClick={() => onSelectRole('donor')}
-            className={`min-h-[36px] px-2.5 py-1.5 rounded text-[11px] sm:text-xs transition-colors focus-visible:ring-2 focus-visible:ring-[#F7F6F0] focus-visible:outline-none ${
-              currentRole === 'donor'
-                ? 'bg-[#F7F6F0] text-[#183D2B] font-semibold shadow-xs'
-                : 'text-[#E8EDE2] hover:bg-[#254F38]'
-            }`}
-          >
-            Donor Portal
-          </button>
-          <button
-            onClick={() => onSelectRole('ngo')}
-            className={`min-h-[36px] px-2.5 py-1.5 rounded text-[11px] sm:text-xs transition-colors focus-visible:ring-2 focus-visible:ring-[#F7F6F0] focus-visible:outline-none ${
-              currentRole === 'ngo'
-                ? 'bg-[#F7F6F0] text-[#183D2B] font-semibold shadow-xs'
-                : 'text-[#E8EDE2] hover:bg-[#254F38]'
-            }`}
-          >
-            NGO Discovery
-          </button>
-          <button
-            onClick={() => onSelectRole('volunteer')}
-            className={`min-h-[36px] px-2.5 py-1.5 rounded text-[11px] sm:text-xs transition-colors focus-visible:ring-2 focus-visible:ring-[#F7F6F0] focus-visible:outline-none ${
-              currentRole === 'volunteer'
-                ? 'bg-[#F7F6F0] text-[#183D2B] font-semibold shadow-xs'
-                : 'text-[#E8EDE2] hover:bg-[#254F38]'
-            }`}
-          >
-            Volunteer Dispatch
-          </button>
+        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+          {roles.map((role) => {
+            const isActive = currentRole === role.id;
+            return (
+              <button
+                key={role.id}
+                type="button"
+                onClick={() => onSelectRole(role.id)}
+                className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer focus-visible:ring-2 focus-visible:ring-[#F7F6F0] focus-visible:outline-none ${
+                  isActive
+                    ? 'bg-[#F7F6F0] text-[#252923] font-semibold'
+                    : 'text-[#D3DECD] hover:bg-[#3A4037] hover:text-white'
+                }`}
+              >
+                {role.label}
+              </button>
+            );
+          })}
 
-          <span className="text-[#4E755D] mx-0.5 hidden sm:inline">|</span>
+          <span className="text-[#50544C] mx-1" aria-hidden="true">
+            |
+          </span>
 
           <button
+            type="button"
             onClick={handleReset}
-            title="Reset to fresh pilot seed data"
-            className="min-h-[36px] flex items-center gap-1 px-2 py-1.5 text-[#A3B899] hover:text-white transition-colors focus-visible:ring-2 focus-visible:ring-[#F7F6F0] focus-visible:outline-none rounded text-[11px] sm:text-xs"
+            title="Reset sample demo data"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] text-[#A3B899] hover:text-white hover:bg-[#3A4037] transition-colors whitespace-nowrap cursor-pointer focus-visible:ring-2 focus-visible:ring-[#F7F6F0] focus-visible:outline-none"
           >
-            <RotateCcw className="w-3 h-3" />
-            <span className="inline">Reset Sandbox</span>
+            <RotateCcw className="w-3 h-3" aria-hidden="true" />
+            <span>Reset</span>
           </button>
         </div>
       </div>

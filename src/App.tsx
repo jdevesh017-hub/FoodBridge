@@ -77,21 +77,38 @@ export default function App() {
 
   const handleNavigate = (view: string) => {
     if (isDonorView(view) && session.role !== 'donor') {
-      setCurrentView('landing');
-      showToast('Please sign in as a donor to access the Donor Portal.', 'warning');
-      handleOpenAuth('signin');
+      if (session.role === 'public') {
+        handleOpenAuth('register');
+      } else {
+        showToast('Switch to a Donor account to open the Donor Portal.', 'info');
+        handleOpenAuth('signin');
+      }
       return;
     }
     if (isNgoView(view) && session.role !== 'ngo') {
-      setCurrentView('landing');
-      showToast('Please sign in as an NGO to access the NGO Portal.', 'warning');
-      handleOpenAuth('signin');
+      if (session.role === 'public') {
+        handleOpenAuth('register');
+      } else {
+        showToast('Switch to an NGO account to open the NGO Portal.', 'info');
+        handleOpenAuth('signin');
+      }
       return;
     }
     if (isVolunteerView(view) && session.role !== 'volunteer') {
-      setCurrentView('landing');
-      showToast('Please sign in as a delivery partner/volunteer to access this portal.', 'warning');
-      handleOpenAuth('signin');
+      if (session.role === 'public') {
+        handleOpenAuth('register');
+      } else {
+        showToast('Switch to a Volunteer account to open the Volunteer Portal.', 'info');
+        handleOpenAuth('signin');
+      }
+      return;
+    }
+    if (view === 'how_it_works' && (currentView === 'landing' || currentView === 'how_it_works')) {
+      setCurrentView('how_it_works');
+      const el = document.getElementById('how_it_works');
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth' });
+      }
       return;
     }
     setCurrentView(view);
@@ -102,15 +119,12 @@ export default function App() {
   useEffect(() => {
     if (isDonorView(currentView) && session.role !== 'donor') {
       setCurrentView('landing');
-      showToast('Please sign in as a donor to access the Donor Portal.', 'warning');
       handleOpenAuth('signin');
     } else if (isNgoView(currentView) && session.role !== 'ngo') {
       setCurrentView('landing');
-      showToast('Please sign in as an NGO to access the NGO Portal.', 'warning');
       handleOpenAuth('signin');
     } else if (isVolunteerView(currentView) && session.role !== 'volunteer') {
       setCurrentView('landing');
-      showToast('Please sign in as a delivery partner/volunteer to access this portal.', 'warning');
       handleOpenAuth('signin');
     }
   }, [currentView, session.role]);
@@ -119,13 +133,13 @@ export default function App() {
     if (role === 'public') {
       authService.signOut();
       setCurrentView('landing');
-      showToast('Switched to Public Editorial view.', 'info');
+      showToast('Switched to Public view.', 'info');
     } else {
       authService.signInWithDemoPersona(role);
       if (role === 'donor') setCurrentView('donor_dashboard');
       if (role === 'ngo') setCurrentView('ngo_overview');
       if (role === 'volunteer') setCurrentView('volunteer_dashboard');
-      showToast(`Switched perspective to ${role.toUpperCase()} Portal.`, 'info');
+      showToast(`Switched to ${role.toUpperCase()} Portal (Demo).`, 'info');
     }
   };
 
@@ -187,20 +201,12 @@ export default function App() {
       {/* 3. Main View Port */}
       <main className="flex-1">
         <Suspense fallback={<ViewFallback />}>
-          {currentView === 'landing' && (
+          {(currentView === 'landing' || currentView === 'how_it_works') && (
             <LandingPage
+              currentRole={session.role}
               onNavigate={handleNavigate}
               onOpenAuth={handleOpenAuth}
             />
-          )}
-
-          {currentView === 'how_it_works' && (
-            <div className="space-y-12">
-              <LandingPage
-                onNavigate={handleNavigate}
-                onOpenAuth={handleOpenAuth}
-              />
-            </div>
           )}
 
           {/* DONOR PORTAL VIEWS */}
@@ -288,13 +294,16 @@ export default function App() {
       />
 
       {/* Real Auth / Registration Modal */}
-      <AuthModal
-        isOpen={authModalOpen}
-        initialTab={authModalInitialTab}
-        onClose={() => setAuthModalOpen(false)}
-        onShowToast={showToast}
-        onAuthenticated={handleAuthenticated}
-      />
+      {authModalOpen && (
+        <AuthModal
+          key={authModalInitialTab}
+          isOpen={authModalOpen}
+          initialTab={authModalInitialTab}
+          onClose={() => setAuthModalOpen(false)}
+          onShowToast={showToast}
+          onAuthenticated={handleAuthenticated}
+        />
+      )}
 
       {/* Toast Notification Container */}
       <div

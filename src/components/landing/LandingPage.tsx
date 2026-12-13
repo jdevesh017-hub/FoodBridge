@@ -1,15 +1,17 @@
-import React, { useEffect, useRef } from 'react';
+import React from 'react';
 import { impactService } from '../../services/impactService';
-import { ArrowRight, ShieldCheck, HeartHandshake, Truck, Building2, Sparkles, Check, ChevronRight } from 'lucide-react';
+import { ArrowRight, Building2, HeartHandshake, MapPin, PackagePlus, Truck } from 'lucide-react';
 import { CountUp } from '../common/motion/CountUp';
-import { Reveal } from '../common/motion/Reveal';
+import { UserRole } from '../../types';
 
 interface LandingPageProps {
+  currentRole?: UserRole;
   onNavigate: (view: string) => void;
   onOpenAuth: (tab?: 'signin' | 'register') => void;
 }
 
 export const LandingPage: React.FC<LandingPageProps> = ({
+  currentRole = 'public',
   onNavigate,
   onOpenAuth,
 }) => {
@@ -17,424 +19,311 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const demoStats = summary.demoBaseline;
   const sessionStats = summary.sessionVerified;
 
-  const headlineRef = useRef<HTMLDivElement>(null);
-  const photoRef = useRef<HTMLDivElement>(null);
+  const totalKg = demoStats.totalSurplusKgDiverted + sessionStats.totalSurplusKgDiverted;
+  const totalMeals = demoStats.totalMealsRedistributed + sessionStats.totalMealsRedistributed;
+  const totalDeliveries = demoStats.completedRescuesCount + sessionStats.completedRescuesCount;
 
-  // Tasteful Hero Parallax (disabled on touch devices & under prefers-reduced-motion)
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
+  const handleDonateClick = () => {
+    if (currentRole === 'donor') {
+      onNavigate('donor_dashboard');
+    } else {
+      onOpenAuth('register');
+    }
+  };
 
-    const isTouch = window.matchMedia('(pointer: coarse)').matches;
-    const isReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (isTouch || isReducedMotion) return;
+  const handleRoleAction = (targetRole: 'donor' | 'ngo' | 'volunteer', targetView: string) => {
+    if (currentRole === targetRole) {
+      onNavigate(targetView);
+    } else {
+      onOpenAuth('register');
+    }
+  };
 
-    let mouseX = 0;
-    let mouseY = 0;
-    let currentPhotoX = 0;
-    let currentPhotoY = 0;
-    let currentTextX = 0;
-    let currentTextY = 0;
-    let animId: number;
-
-    const onMouseMove = (e: MouseEvent) => {
-      // Normalized between -1 and 1
-      mouseX = (e.clientX / window.innerWidth - 0.5) * 2;
-      mouseY = (e.clientY / window.innerHeight - 0.5) * 2;
-    };
-
-    const onScroll = () => {
-      const scrollProgress = Math.min(window.scrollY / 400, 1);
-      mouseY = mouseY * 0.7 + scrollProgress * 0.3;
-    };
-
-    window.addEventListener('mousemove', onMouseMove, { passive: true });
-    window.addEventListener('scroll', onScroll, { passive: true });
-
-    const tick = () => {
-      const factor = 0.08;
-      // Photo moves slightly up to 12px
-      const targetPhotoX = mouseX * 12;
-      const targetPhotoY = mouseY * 12;
-      currentPhotoX += (targetPhotoX - currentPhotoX) * factor;
-      currentPhotoY += (targetPhotoY - currentPhotoY) * factor;
-
-      // Headline block moves less (max 3px) for gentle depth separation
-      const targetTextX = mouseX * 3;
-      const targetTextY = mouseY * 3;
-      currentTextX += (targetTextX - currentTextX) * factor;
-      currentTextY += (targetTextY - currentTextY) * factor;
-
-      if (photoRef.current) {
-        photoRef.current.style.transform = `translate3d(${currentPhotoX.toFixed(2)}px, ${currentPhotoY.toFixed(2)}px, 0)`;
-      }
-      if (headlineRef.current) {
-        headlineRef.current.style.transform = `translate3d(${currentTextX.toFixed(2)}px, ${currentTextY.toFixed(2)}px, 0)`;
-      }
-
-      animId = requestAnimationFrame(tick);
-    };
-
-    animId = requestAnimationFrame(tick);
-
-    return () => {
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('scroll', onScroll);
-      cancelAnimationFrame(animId);
-    };
-  }, []);
+  const handleScrollToHowItWorks = () => {
+    const el = document.getElementById('how_it_works');
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth' });
+    } else {
+      onNavigate('how_it_works');
+    }
+  };
 
   return (
-    <div className="space-y-24 pb-20">
-      {/* 1. HERO SECTION (Editorial Split) */}
-      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-10 sm:pt-16">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
-          {/* Left Column: Editorial Headline & Copy (Subtle Parallax) */}
-          <div
-            ref={headlineRef}
-            className="lg:col-span-7 space-y-6 will-change-transform"
-          >
-            <div className="flex items-center gap-2 text-xs font-semibold tracking-widest uppercase text-[#647C50]">
-              <span className="w-2 h-2 rounded-full bg-[#183D2B]" />
-              <span>Food Recovery · Community · Sustainability</span>
-            </div>
-
-            <h1 className="font-editorial text-3xl sm:text-5xl lg:text-6xl font-bold text-[#183D2B] leading-[1.12] tracking-tight text-balance">
-              Good food deserves a <span className="italic font-normal text-[#C77A54]">second chance</span>.
+    <div className="bg-[#F7F6F0]">
+      {/* 1. HERO SECTION */}
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 pb-10 sm:pt-12 sm:pb-14">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
+          <div className="lg:col-span-6 space-y-5">
+            <h1 className="font-editorial text-4xl sm:text-5xl lg:text-[3.25rem] font-bold text-[#183D2B] leading-[1.12] tracking-tight text-balance">
+              Good food deserves a{' '}
+              <span className="italic font-normal text-[#C77A54]">second chance</span>.
             </h1>
 
             <p className="text-base sm:text-lg text-[#50544C] max-w-xl leading-relaxed">
-              Every day, perfectly edible food goes unused while communities need access to nutritious meals.
-              FoodBridge brings commercial donors, verified NGOs, and volunteer couriers together to change that.
+              FoodBridge connects restaurants, hotels, and kitchens with verified NGOs and volunteer drivers so safe
+              surplus meals reach local communities instead of going to waste.
             </p>
 
-            {/* CTAs */}
-            <div className="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center gap-4">
+            <div className="pt-1 flex flex-col sm:flex-row items-stretch sm:items-center gap-3.5">
               <button
-                onClick={() => onNavigate('donor_dashboard')}
-                className="flex items-center justify-center gap-2.5 px-7 py-3.5 text-sm font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] transition-all rounded shadow-xs focus-visible:ring-2 focus-visible:ring-[#183D2B] focus-visible:outline-none min-h-[44px] cursor-pointer"
+                type="button"
+                onClick={handleDonateClick}
+                className="inline-flex items-center justify-center gap-2 px-6 py-2.5 text-sm font-semibold text-[#F7F6F0] bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded-lg border border-transparent min-h-[44px] cursor-pointer focus-visible:ring-2 focus-visible:ring-[#183D2B] focus-visible:outline-none"
               >
-                <span>Donate Surplus Food</span>
-                <ArrowRight className="w-4 h-4" />
+                <span>Donate Food</span>
+                <ArrowRight className="w-4 h-4" aria-hidden="true" />
               </button>
 
               <button
-                onClick={() => {
-                  const el = document.getElementById('how_it_works');
-                  if (el) {
-                    el.scrollIntoView({ behavior: 'smooth' });
-                  } else {
-                    onNavigate('how_it_works');
-                  }
-                }}
-                className="flex items-center justify-center gap-2 px-6 py-3.5 text-sm font-medium text-[#183D2B] hover:bg-[#E8EDE2] transition-colors rounded border border-[#183D2B]/30 focus-visible:ring-2 focus-visible:ring-[#183D2B] focus-visible:outline-none min-h-[44px] cursor-pointer"
+                type="button"
+                onClick={handleScrollToHowItWorks}
+                className="inline-flex items-center justify-center px-6 py-2.5 text-sm font-semibold text-[#183D2B] bg-white hover:bg-[#E8EDE2] transition-colors rounded-lg border border-[#E2DFD2] min-h-[44px] cursor-pointer focus-visible:ring-2 focus-visible:ring-[#183D2B] focus-visible:outline-none"
               >
-                <span>Explore How It Works</span>
+                How It Works
               </button>
-            </div>
-
-            {/* Quiet Trust Marker */}
-            <div className="pt-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-[#50544C]">
-              <span className="flex items-center gap-1.5">
-                <ShieldCheck className="w-4 h-4 text-[#647C50] shrink-0" />
-                FSSAI Guideline Compliant
-              </span>
-              <span className="hidden sm:inline">·</span>
-              <span>Zero Commercially Sold Waste</span>
-              <span className="hidden sm:inline">·</span>
-              <span>Free for Community Kitchens</span>
             </div>
           </div>
 
-          {/* Right Column: Authentic Documentary Photography */}
-          <div className="lg:col-span-5 relative">
-            <div
-              ref={photoRef}
-              className="relative rounded-2xl overflow-hidden shadow-lg border border-[#E2DFD2] aspect-[4/3] bg-[#E8EDE2] will-change-transform"
-            >
+          <div className="lg:col-span-6">
+            <div className="rounded-xl overflow-hidden border border-[#E2DFD2] bg-[#E8EDE2] aspect-[3/2]">
               <img
                 src="/images/hero_food_redistribution_1794331332502.webp"
                 alt="Community volunteers packing fresh nutritious meals"
                 width={800}
-                height={600}
+                height={533}
                 fetchPriority="high"
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-cover"
               />
-              {/* Subtle Tasteful Floating Label (Anti-slop compliant) */}
-              <div className="absolute bottom-4 left-4 right-4 bg-[#F7F6F0]/95 backdrop-blur-xs px-4 py-2.5 rounded-lg border border-[#E2DFD2] shadow-xs flex items-center justify-between text-xs">
-                <span className="font-editorial text-sm font-bold text-[#183D2B]">
-                  One community. Less waste.
-                </span>
-                <span className="text-[#647C50] text-[11px]">
-                  Daily urban food recovery
-                </span>
-              </div>
             </div>
           </div>
         </div>
       </section>
 
-      {/* 2. IMPACT INTRODUCTION & STATISTICS */}
-      <Reveal as="section" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="bg-white rounded-2xl border border-[#E2DFD2] p-8 sm:p-12 shadow-xs space-y-10">
-          <div className="max-w-2xl space-y-3">
-            <span className="text-xs font-semibold tracking-wider uppercase text-[#647C50]">
-              The Problem We Solve
-            </span>
-            <h2 className="font-editorial text-3xl sm:text-4xl font-bold text-[#183D2B] leading-tight">
-              Food should feed people, not landfills.
-            </h2>
-            <p className="text-sm sm:text-base text-[#50544C] leading-relaxed">
-              When prepared meals and wholesome bakery surplus end up in municipal waste, nutrients and resources are
-              squandered while local families, shelter residents, and seniors face meal insecurity. By orchestrating rapid
-              thermal collection, FoodBridge eliminates this breakdown.
-            </p>
-          </div>
-
-          {/* 3 Carefully Designed Statistics with CountUp Motion */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-8 pt-4 border-t border-[#E2DFD2]">
-            <div className="space-y-1">
-              <p className="text-xs uppercase tracking-wider text-[#647C50] font-semibold">Surplus Food Recovered</p>
-              <p className="font-editorial text-4xl sm:text-5xl font-bold text-[#183D2B] tabular-nums">
-                <CountUp end={demoStats.totalSurplusKgDiverted} />{' '}
-                <span className="text-lg font-sans font-normal text-[#50544C]">kg</span>
-              </p>
-              <p className="text-xs text-[#50544C]">
-                {sessionStats.totalSurplusKgDiverted > 0
-                  ? `+${sessionStats.totalSurplusKgDiverted} kg logged in current session`
-                  : 'Edible surplus salvaged from hotels and kitchens'}
+      {/* 2. SIMPLE IMPACT STRIP */}
+      <section aria-label="Platform impact summary" className="border-y border-[#E2DFD2] bg-white">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-9 space-y-5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 sm:divide-x sm:divide-[#E2DFD2]">
+            <div className="sm:pr-6 space-y-1">
+              <p className="text-xs font-medium text-[#647C50]">Food Saved</p>
+              <p className="font-editorial text-3xl sm:text-4xl font-bold text-[#183D2B] tabular-nums">
+                <CountUp end={totalKg} />{' '}
+                <span className="text-base font-sans font-normal text-[#50544C]">kg</span>
               </p>
             </div>
 
-            <div className="space-y-1">
-              <p className="text-xs uppercase tracking-wider text-[#647C50] font-semibold">Meals Redistributed</p>
-              <p className="font-editorial text-4xl sm:text-5xl font-bold text-[#183D2B] tabular-nums">
-                <CountUp end={demoStats.totalMealsRedistributed} />
-              </p>
-              <p className="text-xs text-[#50544C]">
-                Calculated at standard 350g wholesome portions
+            <div className="sm:px-6 space-y-1">
+              <p className="text-xs font-medium text-[#647C50]">Meals Provided</p>
+              <p className="font-editorial text-3xl sm:text-4xl font-bold text-[#183D2B] tabular-nums">
+                <CountUp end={totalMeals} />
               </p>
             </div>
 
-            <div className="space-y-1">
-              <p className="text-xs uppercase tracking-wider text-[#647C50] font-semibold">Successful Rescues</p>
-              <p className="font-editorial text-4xl sm:text-5xl font-bold text-[#183D2B] tabular-nums">
-                <CountUp end={demoStats.completedRescuesCount + sessionStats.completedRescuesCount} />
-              </p>
-              <p className="text-xs text-[#50544C]">
-                Verified handovers to verified community organizations
+            <div className="sm:pl-6 space-y-1">
+              <p className="text-xs font-medium text-[#647C50]">Completed Deliveries</p>
+              <p className="font-editorial text-3xl sm:text-4xl font-bold text-[#183D2B] tabular-nums">
+                <CountUp end={totalDeliveries} />
               </p>
             </div>
           </div>
 
-          {/* Demonstration Notice */}
-          <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-[#737373] border-t border-[#E2DFD2]">
-            <span>* Baseline pilot demonstration metrics. Live session rescues are tracked separately.</span>
-            <button onClick={() => onNavigate('impact')} className="text-[#183D2B] hover:underline font-medium text-left sm:text-right cursor-pointer">
-              View Detailed Impact Accounting →
+          <div className="pt-4 border-t border-[#E2DFD2] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[#50544C]">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-block px-2 py-0.5 rounded bg-[#E8EDE2] text-[#183D2B] font-semibold text-[11px]">
+                Demo Data
+              </span>
+              <span>
+                Totals include {demoStats.totalSurplusKgDiverted.toLocaleString('en-US')} kg of sample pilot data
+                and {sessionStats.totalSurplusKgDiverted.toLocaleString('en-US')} kg from live session deliveries.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('impact')}
+              className="text-[#183D2B] font-semibold hover:underline text-left sm:text-right shrink-0 cursor-pointer"
+            >
+              View full impact →
             </button>
           </div>
         </div>
-      </Reveal>
+      </section>
 
-      {/* 3. HOW FOODBRIDGE WORKS (3 Editorial Steps) */}
-      <Reveal as="section" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-12">
-        <div id="how_it_works" className="text-center max-w-2xl mx-auto space-y-3">
-          <span className="text-xs font-semibold tracking-wider uppercase text-[#647C50]">
-            Operational Workflow
-          </span>
+      {/* 3. HOW IT WORKS */}
+      <section
+        id="how_it_works"
+        className="scroll-mt-24 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-14 space-y-8"
+      >
+        <div className="max-w-2xl space-y-2">
           <h2 className="font-editorial text-3xl sm:text-4xl font-bold text-[#183D2B]">
-            How FoodBridge works
+            How It Works
           </h2>
-          <p className="text-sm text-[#50544C]">
-            A dignified, time-sensitive system connecting three essential community pillars.
+          <p className="text-sm sm:text-base text-[#50544C]">
+            Three simple steps move surplus food from commercial kitchens to community tables.
           </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
-          {/* Step 01 */}
-          <div className="bg-white rounded-xl border border-[#E2DFD2] p-8 space-y-4 shadow-xs flex flex-col justify-between">
-            <div className="space-y-3">
-              <span className="font-editorial text-3xl font-bold text-[#C77A54] block">
-                01
-              </span>
-              <h3 className="font-editorial text-xl font-bold text-[#183D2B]">
-                Share surplus
-              </h3>
-              <p className="text-sm text-[#50544C] leading-relaxed">
-                Food donors record available surplus, food category, preparation timestamp, holding conditions, and
-                collection deadlines in under 90 seconds.
-              </p>
+        <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr_auto_1fr] gap-6 md:gap-4 items-start">
+          <div className="space-y-2.5">
+            <div className="w-10 h-10 rounded-lg bg-[#E8EDE2] text-[#183D2B] flex items-center justify-center">
+              <PackagePlus className="w-5 h-5" aria-hidden="true" />
             </div>
-            <div className="pt-4 border-t border-[#E2DFD2] text-xs text-[#647C50] font-medium">
-              Direct 1-page form · FSSAI verified
-            </div>
-          </div>
-
-          {/* Step 02 */}
-          <div className="bg-white rounded-xl border border-[#E2DFD2] p-8 space-y-4 shadow-xs flex flex-col justify-between">
-            <div className="space-y-3">
-              <span className="font-editorial text-3xl font-bold text-[#C77A54] block">
-                02
-              </span>
-              <h3 className="font-editorial text-xl font-bold text-[#183D2B]">
-                Find the right match
-              </h3>
-              <p className="text-sm text-[#50544C] leading-relaxed">
-                Local NGOs discover available meals on an interactive split-screen map and reserve them with atomic
-                locking, preventing concurrent duplicate claims.
-              </p>
-            </div>
-            <div className="pt-4 border-t border-[#E2DFD2] text-xs text-[#647C50] font-medium">
-              Geographic matching · Collision-safe
-            </div>
-          </div>
-
-          {/* Step 03 */}
-          <div className="bg-white rounded-xl border border-[#E2DFD2] p-8 space-y-4 shadow-xs flex flex-col justify-between">
-            <div className="space-y-3">
-              <span className="font-editorial text-3xl font-bold text-[#C77A54] block">
-                03
-              </span>
-              <h3 className="font-editorial text-xl font-bold text-[#183D2B]">
-                Complete the rescue
-              </h3>
-              <p className="text-sm text-[#50544C] leading-relaxed">
-                Volunteer couriers coordinate insulated transit, audit temperatures upon collection, and confirm
-                handover with the community kitchen coordinator.
-              </p>
-            </div>
-            <div className="pt-4 border-t border-[#E2DFD2] text-xs text-[#647C50] font-medium">
-              4-stage progress · Exception recovery
-            </div>
-          </div>
-        </div>
-      </Reveal>
-
-      {/* 4. WHO WE CONNECT (3 Visually Distinct Sections) */}
-      <Reveal as="section" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
-        <div className="text-center max-w-2xl mx-auto space-y-2">
-          <span className="text-xs font-semibold tracking-wider uppercase text-[#647C50]">
-            Our Ecosystem
-          </span>
-          <h2 className="font-editorial text-3xl font-bold text-[#183D2B]">
-            Who we bring together
-          </h2>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          {/* DONORS */}
-          <div className="bg-[#183D2B] text-white p-8 rounded-xl shadow-xs flex flex-col justify-between space-y-6">
-            <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold uppercase tracking-wider text-[#A3B899]">Donors</span>
-                <Building2 className="w-5 h-5 text-[#C77A54]" />
-              </div>
-              <h3 className="font-editorial text-2xl font-bold leading-snug">
-                "Turn surplus into something meaningful."
-              </h3>
-              <p className="text-xs text-[#D3DECD] leading-relaxed">
-                Restaurants, caterers, hotels, and college canteens streamline their surplus redistribution without
-                operational overhead, backed by documented food safety logs.
-              </p>
-            </div>
-
-            <button
-              onClick={() => onNavigate('donor_dashboard')}
-              className="w-full py-2.5 text-xs font-semibold text-[#183D2B] bg-[#F7F6F0] hover:bg-white rounded transition-colors"
-            >
-              Access Donor Portal
-            </button>
-          </div>
-
-          {/* NGOS */}
-          <div className="bg-[#647C50] text-white p-8 rounded-xl shadow-xs flex flex-col justify-between space-y-6">
-            <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold uppercase tracking-wider text-[#E8EDE2]">Community NGOs</span>
-                <HeartHandshake className="w-5 h-5 text-white" />
-              </div>
-              <h3 className="font-editorial text-2xl font-bold leading-snug">
-                "Connect your community to available food."
-              </h3>
-              <p className="text-xs text-[#E8EDE2] leading-relaxed">
-                Shelters, pantries, and senior dining centers view nearby surplus batches with dietary tags and reserve
-                wholesome meals with complete delivery coordination.
-              </p>
-            </div>
-
-            <button
-              onClick={() => onNavigate('ngo_overview')}
-              className="w-full py-2.5 text-xs font-semibold text-[#183D2B] bg-[#F7F6F0] hover:bg-white rounded transition-colors"
-            >
-              Browse Available Food
-            </button>
-          </div>
-
-          {/* VOLUNTEERS */}
-          <div className="bg-[#E8EDE2] text-[#183D2B] p-8 rounded-xl border border-[#D3DECD] shadow-xs flex flex-col justify-between space-y-6">
-            <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold uppercase tracking-wider text-[#647C50]">Volunteers</span>
-                <Truck className="w-5 h-5 text-[#C77A54]" />
-              </div>
-              <h3 className="font-editorial text-2xl font-bold leading-snug">
-                "Be the connection that makes it happen."
-              </h3>
-              <p className="text-xs text-[#50544C] leading-relaxed">
-                Drivers, cyclists, and walking couriers choose local delivery runs that fit their schedule, ensuring food
-                travels safely across the final mile.
-              </p>
-            </div>
-
-            <button
-              onClick={() => onNavigate('volunteer_dashboard')}
-              className="w-full py-2.5 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] rounded transition-colors"
-            >
-              Join Courier Dispatch
-            </button>
-          </div>
-        </div>
-      </Reveal>
-
-      {/* 5. SIGNATURE AWARENESS & INTELLIGENCE TEASER */}
-      <Reveal as="section" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="bg-[#F7F6F0] rounded-2xl border border-[#E2DFD2] p-8 sm:p-12 shadow-xs grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
-          <div className="lg:col-span-8 space-y-4">
-            <span className="text-xs font-semibold tracking-wider uppercase text-[#C77A54]">
-              Signature Feature · Food Waste Intelligence
-            </span>
-            <h2 className="font-editorial text-3xl sm:text-4xl font-bold text-[#183D2B]">
-              Understanding waste is the first step to ending it.
-            </h2>
-            <p className="text-sm sm:text-base text-[#50544C] leading-relaxed">
-              FoodBridge analyzes historical donation cadences to pinpoint recurring surplus patterns. By helping
-              commercial kitchens adjust preparation quantities for recurring peaks, we prevent food waste before it
-              even begins.
+            <h3 className="font-editorial text-xl font-bold text-[#183D2B]">1. Donate</h3>
+            <p className="text-sm text-[#50544C] leading-relaxed">
+              Kitchens list surplus food with quantity, storage type, and pickup deadline.
             </p>
-            <div className="pt-2">
+          </div>
+
+          <div className="hidden md:flex items-center justify-center pt-3 text-[#647C50]/70" aria-hidden="true">
+            <ArrowRight className="w-5 h-5" />
+          </div>
+
+          <div className="space-y-2.5">
+            <div className="w-10 h-10 rounded-lg bg-[#E8EDE2] text-[#C77A54] flex items-center justify-center">
+              <MapPin className="w-5 h-5" aria-hidden="true" />
+            </div>
+            <h3 className="font-editorial text-xl font-bold text-[#183D2B]">2. Connect</h3>
+            <p className="text-sm text-[#50544C] leading-relaxed">
+              Local NGOs browse nearby listings and reserve meals for their community.
+            </p>
+          </div>
+
+          <div className="hidden md:flex items-center justify-center pt-3 text-[#647C50]/70" aria-hidden="true">
+            <ArrowRight className="w-5 h-5" />
+          </div>
+
+          <div className="space-y-2.5">
+            <div className="w-10 h-10 rounded-lg bg-[#E8EDE2] text-[#647C50] flex items-center justify-center">
+              <Truck className="w-5 h-5" aria-hidden="true" />
+            </div>
+            <h3 className="font-editorial text-xl font-bold text-[#183D2B]">3. Deliver</h3>
+            <p className="text-sm text-[#50544C] leading-relaxed">
+              Volunteer couriers pick up the food, verify handling checks, and deliver it.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* 4. WHO CAN PARTICIPATE */}
+      <section className="border-t border-[#E2DFD2] bg-[#E8EDE2]/45">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-14 space-y-8">
+          <div className="max-w-2xl space-y-2">
+            <h2 className="font-editorial text-3xl sm:text-4xl font-bold text-[#183D2B]">
+              Who Can Participate
+            </h2>
+            <p className="text-sm sm:text-base text-[#50544C]">
+              FoodBridge brings together three roles to make local food redistribution dependable.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+            {/* Donors */}
+            <div className="bg-white border border-[#E2DFD2] rounded-xl p-6 flex flex-col justify-between space-y-5">
+              <div className="space-y-2.5">
+                <div className="w-10 h-10 rounded-lg bg-[#E8EDE2] text-[#183D2B] flex items-center justify-center">
+                  <Building2 className="w-5 h-5" aria-hidden="true" />
+                </div>
+                <h3 className="font-editorial text-xl font-bold text-[#183D2B]">Donors</h3>
+                <p className="text-sm text-[#50544C] leading-relaxed">
+                  Restaurants, hotels, and bakeries can list safe surplus food in minutes.
+                </p>
+              </div>
               <button
-                onClick={() => onNavigate('intelligence')}
-                className="inline-flex items-center gap-2 px-6 py-3 text-sm font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] rounded shadow-xs"
+                type="button"
+                onClick={() => handleRoleAction('donor', 'donor_dashboard')}
+                className="w-full py-2.5 px-4 text-sm font-semibold text-[#183D2B] bg-[#E8EDE2] hover:bg-[#dce3d4] rounded-lg transition-colors min-h-[44px] whitespace-nowrap cursor-pointer"
               >
-                <span>Explore Waste Intelligence</span>
-                <ArrowRight className="w-4 h-4" />
+                Join as Donor
+              </button>
+            </div>
+
+            {/* NGOs */}
+            <div className="bg-white border border-[#E2DFD2] rounded-xl p-6 flex flex-col justify-between space-y-5">
+              <div className="space-y-2.5">
+                <div className="w-10 h-10 rounded-lg bg-[#E8EDE2] text-[#C77A54] flex items-center justify-center">
+                  <HeartHandshake className="w-5 h-5" aria-hidden="true" />
+                </div>
+                <h3 className="font-editorial text-xl font-bold text-[#183D2B]">NGOs</h3>
+                <p className="text-sm text-[#50544C] leading-relaxed">
+                  Shelters and community kitchens can find nearby food and confirm intake.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleRoleAction('ngo', 'ngo_overview')}
+                className="w-full py-2.5 px-4 text-sm font-semibold text-[#183D2B] bg-[#E8EDE2] hover:bg-[#dce3d4] rounded-lg transition-colors min-h-[44px] whitespace-nowrap cursor-pointer"
+              >
+                Join as NGO
+              </button>
+            </div>
+
+            {/* Volunteers */}
+            <div className="bg-white border border-[#E2DFD2] rounded-xl p-6 flex flex-col justify-between space-y-5">
+              <div className="space-y-2.5">
+                <div className="w-10 h-10 rounded-lg bg-[#E8EDE2] text-[#647C50] flex items-center justify-center">
+                  <Truck className="w-5 h-5" aria-hidden="true" />
+                </div>
+                <h3 className="font-editorial text-xl font-bold text-[#183D2B]">Volunteers</h3>
+                <p className="text-sm text-[#50544C] leading-relaxed">
+                  Local drivers and riders can claim nearby runs and deliver food safely.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleRoleAction('volunteer', 'volunteer_dashboard')}
+                className="w-full py-2.5 px-4 text-sm font-semibold text-[#183D2B] bg-[#E8EDE2] hover:bg-[#dce3d4] rounded-lg transition-colors min-h-[44px] whitespace-nowrap cursor-pointer"
+              >
+                Join as Volunteer
               </button>
             </div>
           </div>
-
-          <div className="lg:col-span-4 bg-white p-5 rounded-xl border border-[#E2DFD2] shadow-xs space-y-3 text-xs">
-            <p className="font-editorial text-sm font-bold text-[#183D2B]">Sample Kitchen Heuristic</p>
-            <div className="p-3 bg-[#E8EDE2] rounded text-[#252923] space-y-1">
-              <p className="font-semibold text-[#183D2B]">Friday Banquet Excess Rice</p>
-              <p className="text-[#50544C] text-[11px]">
-                "Friday luncheon services regularly generate 22% excess grain. Consider par-cooking in staggered batches."
-              </p>
-            </div>
-            <p className="text-[10px] text-[#737373] text-right font-mono">Matched against 820 kg history</p>
-          </div>
         </div>
-      </Reveal>
+      </section>
+
+      {/* 5. WASTE INTELLIGENCE FEATURE */}
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-11 sm:py-14">
+        <div className="bg-white border border-[#E2DFD2] rounded-xl p-6 sm:p-7 flex flex-col md:flex-row md:items-center justify-between gap-5">
+          <div className="max-w-2xl space-y-1.5">
+            <h2 className="font-editorial text-xl sm:text-2xl font-bold text-[#183D2B]">
+              Waste Intelligence
+            </h2>
+            <p className="text-sm text-[#50544C] leading-relaxed">
+              Track past donations to spot recurring surplus and plan better kitchen portions.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('intelligence')}
+            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-[#183D2B] bg-[#E8EDE2] hover:bg-[#dce3d4] rounded-lg transition-colors min-h-[44px] shrink-0 cursor-pointer"
+          >
+            <span>Explore Waste Intelligence</span>
+            <ArrowRight className="w-4 h-4" aria-hidden="true" />
+          </button>
+        </div>
+      </section>
+
+      {/* 6. FINAL CALL TO ACTION */}
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-12 sm:pb-14">
+        <div className="bg-[#183D2B] text-[#F7F6F0] rounded-xl px-6 py-9 sm:px-10 sm:py-11 flex flex-col md:flex-row md:items-center justify-between gap-6">
+          <div className="max-w-xl space-y-1.5">
+            <h2 className="font-editorial text-2xl sm:text-3xl font-bold text-white">
+              Help good food reach the right table.
+            </h2>
+            <p className="text-sm sm:text-base text-[#D3DECD] leading-relaxed">
+              Register as a food donor, NGO partner, or volunteer courier to start coordinating local food rescues.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleDonateClick}
+            className="inline-flex items-center justify-center gap-2 px-6 py-2.5 text-sm font-semibold text-[#183D2B] bg-[#F7F6F0] hover:bg-white rounded-lg transition-colors min-h-[44px] shrink-0 cursor-pointer"
+          >
+            <span>Get Started</span>
+            <ArrowRight className="w-4 h-4" aria-hidden="true" />
+          </button>
+        </div>
+      </section>
     </div>
   );
 };

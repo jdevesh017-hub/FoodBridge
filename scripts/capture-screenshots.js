@@ -115,7 +115,7 @@ async function main() {
   ];
 
   const views = [
-    { name: 'landing', roleText: 'Public Landing' },
+    { name: 'landing', roleText: 'Public' },
     { name: 'donor', roleText: 'Donor' },
     { name: 'ngo', roleText: 'NGO' },
     { name: 'volunteer', roleText: 'Volunteer' },
