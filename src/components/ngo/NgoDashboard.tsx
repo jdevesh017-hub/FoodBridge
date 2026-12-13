@@ -252,10 +252,19 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
     return calculateDistanceKm(ngoLat, ngoLng, d.donorLat, d.donorLng);
   };
 
-  // Filtered available pool
+  // Filtered available pool (hide expired or safety-rejected listings in Discover Food)
+  const nowMs = Date.now();
   const availableDonations = allDonations
     .filter((d) => {
       if (d.status !== 'available') return false;
+      if (d.safety?.assessmentOutcome === 'REJECTED' || d.safety?.complianceStatus === 'rejected_unsafe') {
+        return false;
+      }
+      const pickupEndMs = new Date(d.pickupWindowEnd).getTime();
+      const safeUntilMs = new Date(d.safety.safeConsumeUntil).getTime();
+      if ((!Number.isNaN(pickupEndMs) && pickupEndMs <= nowMs) || (!Number.isNaN(safeUntilMs) && safeUntilMs <= nowMs)) {
+        return false;
+      }
       if (categoryFilter !== 'all' && d.foodCategory !== categoryFilter) return false;
       if (dietaryFilter !== 'all' && !d.dietaryTags.includes(dietaryFilter as any)) return false;
 

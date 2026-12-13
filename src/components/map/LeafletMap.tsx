@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { FoodDonation } from '../../types';
+import { escapeHtml } from '../../utils/escapeHtml';
 
 interface LeafletMapProps {
   donations: FoodDonation[];
@@ -150,7 +151,7 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       `;
       return L.divIcon({
         className: 'custom-leaflet-marker',
-        html: `<div style="display:flex;align-items:center;justify-content:center;filter:drop-shadow(0 2px 4px rgba(0,0,0,0.25)); cursor:pointer;" title="${label}">${svg}</div>`,
+        html: `<div style="display:flex;align-items:center;justify-content:center;filter:drop-shadow(0 2px 4px rgba(0,0,0,0.25)); cursor:pointer;" title="${escapeHtml(label)}">${svg}</div>`,
         iconSize: [size, size],
         iconAnchor: [size / 2, size / 2],
       });
@@ -174,13 +175,13 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       marker.bindPopup(`
         <div style="font-family: 'Plus Jakarta Sans', sans-serif; font-size: 13px; min-width: 200px; padding: 2px;">
           <p style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: #647C50; margin: 0 0 2px 0;">
-            ${donation.donorType} · ${donation.status.toUpperCase()}
+            ${escapeHtml(donation.donorType)} · ${escapeHtml(donation.status.toUpperCase())}
           </p>
           <h4 style="font-family: 'Playfair Display', serif; font-size: 16px; font-weight: bold; color: #183D2B; margin: 0 0 4px 0;">
-            ${donation.foodName}
+            ${escapeHtml(donation.foodName)}
           </h4>
           <p style="color: #50544C; margin: 0 0 8px 0; font-size: 12px;">
-            ${donation.donorName}
+            ${escapeHtml(donation.donorName)}
           </p>
           <div style="display: flex; gap: 8px; font-size: 11px; color: #252923; margin-bottom: 8px; border-top: 1px solid #E2DFD2; padding-top: 6px;">
             <span><strong>${effectiveKg} kg</strong> surplus</span>
@@ -188,7 +189,7 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
             <span>~${donation.quantity.servingsEstimate} meals</span>
           </div>
           <p style="margin: 0; font-size: 11px; color: #647C50;">
-            Holding: ${donation.safety.storageCondition.replace('_', ' ')} (${donation.safety.temperatureCelsius || '--'}°C)
+            Holding: ${escapeHtml(donation.safety.storageCondition.replace('_', ' '))} (${donation.safety.temperatureCelsius ?? '--'}°C)
           </p>
         </div>
       `);
@@ -231,8 +232,8 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       }).bindPopup(`
         <div style="font-family: 'Plus Jakarta Sans', sans-serif; font-size: 13px;">
           <p style="font-size: 10px; color: #C77A54; text-transform: uppercase; font-weight: bold;">Destination Facility</p>
-          <h4 style="font-size: 15px; font-weight: bold; color: #183D2B; margin: 2px 0;">${showRouteForDonation.reservedByNgoName || 'Community Kitchen'}</h4>
-          <p style="font-size: 12px; color: #50544C; margin: 0;">${showRouteForDonation.ngoAddress || ''}</p>
+          <h4 style="font-size: 15px; font-weight: bold; color: #183D2B; margin: 2px 0;">${escapeHtml(showRouteForDonation.reservedByNgoName || 'Community Kitchen')}</h4>
+          <p style="font-size: 12px; color: #50544C; margin: 0;">${escapeHtml(showRouteForDonation.ngoAddress || '')}</p>
         </div>
       `);
       markersLayer.addLayer(ngoMarker);

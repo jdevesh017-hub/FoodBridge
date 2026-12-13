@@ -1,6 +1,6 @@
 import React from 'react';
 import { DonationStatus } from '../../types';
-import { CheckCircle2, Clock, AlertCircle, AlertTriangle, Truck, Package, ShieldCheck, XCircle } from 'lucide-react';
+import { CheckCircle2, Clock, AlertCircle, AlertTriangle, Truck, Package, XCircle } from 'lucide-react';
 
 interface StatusBadgeProps {
   status: DonationStatus;

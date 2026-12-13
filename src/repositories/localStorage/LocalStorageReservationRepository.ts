@@ -3,6 +3,50 @@ import { IReservationRepository } from '../types';
 import { storageAdapter } from '../../services/storageAdapter';
 import { LifecycleManager } from '../../services/lifecycleManager';
 
+function validateReservableDonation(
+  target: FoodDonation,
+  now: Date
+): { ok: true } | { ok: false; error: string } {
+  if (target.status !== 'available') {
+    const actorInfo = target.reservedByNgoName ? ` by ${target.reservedByNgoName}` : '';
+    return {
+      ok: false,
+      error: `Donation is no longer available (already ${target.status.replace(/_/g, ' ')}${actorInfo}).`,
+    };
+  }
+
+  if (
+    target.safety?.assessmentOutcome === 'REJECTED' ||
+    target.safety?.complianceStatus === 'rejected_unsafe'
+  ) {
+    return {
+      ok: false,
+      error: 'Cannot reserve: This batch did not pass food safety screening.',
+    };
+  }
+
+  const nowMs = now.getTime();
+  const pickupEndMs = target.pickupWindowEnd ? new Date(target.pickupWindowEnd).getTime() : NaN;
+  if (!Number.isNaN(pickupEndMs) && pickupEndMs <= nowMs) {
+    return {
+      ok: false,
+      error: 'Cannot reserve: The donor pickup window has expired.',
+    };
+  }
+
+  const safeUntilMs = target.safety?.safeConsumeUntil
+    ? new Date(target.safety.safeConsumeUntil).getTime()
+    : NaN;
+  if (!Number.isNaN(safeUntilMs) && safeUntilMs <= nowMs) {
+    return {
+      ok: false,
+      error: 'Cannot reserve: Calculated holding deadline has expired.',
+    };
+  }
+
+  return { ok: true };
+}
+
 export class LocalStorageReservationRepository implements IReservationRepository {
   public acquireLock(
     donationId: string,
@@ -20,12 +64,10 @@ export class LocalStorageReservationRepository implements IReservationRepository
       return { success: false, error: 'Donation not found.' };
     }
 
-    if (target.status !== 'available') {
-      const actorInfo = target.reservedByNgoName ? ` by ${target.reservedByNgoName}` : '';
-      return {
-        success: false,
-        error: `Donation is no longer available (already ${target.status.replace(/_/g, ' ')}${actorInfo}).`,
-      };
+    const now = new Date();
+    const availability = validateReservableDonation(target, now);
+    if (!availability.ok) {
+      return { success: false, error: availability.error };
     }
 
     if (target.reservedByNgoId === ngoId) {
@@ -35,7 +77,6 @@ export class LocalStorageReservationRepository implements IReservationRepository
       };
     }
 
-    const now = new Date();
     if (target.reservationLock) {
       const expires = new Date(target.reservationLock.lockExpiresAt);
       if (expires > now && target.reservationLock.leaseHolderId !== ngoId) {
@@ -91,15 +132,20 @@ export class LocalStorageReservationRepository implements IReservationRepository
 
     const item = donations[index];
 
-    if (item.status !== 'available') {
+    const now = new Date();
+    const availability = validateReservableDonation(item, now);
+    if (!availability.ok) {
       return {
         success: false,
-        error: `Cannot complete reservation: Donation status is '${item.status.replace(/_/g, ' ')}'${item.reservedByNgoName ? ` (claimed by ${item.reservedByNgoName})` : ''
-          }.`,
+        error:
+          item.status !== 'available'
+            ? `Cannot complete reservation: Donation status is '${item.status.replace(/_/g, ' ')}'${
+                item.reservedByNgoName ? ` (claimed by ${item.reservedByNgoName})` : ''
+              }.`
+            : availability.error,
       };
     }
 
-    const now = new Date();
     if (item.reservationLock) {
       const lockExpiry = new Date(item.reservationLock.lockExpiresAt);
       if (lockExpiry > now && item.reservationLock.leaseHolderId !== ngo.id) {

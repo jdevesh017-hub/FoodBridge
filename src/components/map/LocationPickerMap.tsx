@@ -38,6 +38,7 @@ export const LocationPickerMap: React.FC<LocationPickerMapProps> = ({
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
   const markerRef = useRef<L.Marker | null>(null);
+  const [tileError, setTileError] = useState(false);
 
   const cartoApiKey = import.meta.env.VITE_CARTO_API_KEY;
 
@@ -56,6 +57,7 @@ export const LocationPickerMap: React.FC<LocationPickerMapProps> = ({
 
   useEffect(() => {
     if (!mapContainerRef.current) return;
+    let isDisposed = false;
 
     if (!mapInstanceRef.current) {
       const center: [number, number] = hasInitial ? [initialLat!, initialLng!] : [20, 0];
@@ -66,17 +68,23 @@ export const LocationPickerMap: React.FC<LocationPickerMapProps> = ({
         zoom,
         zoomControl: true,
         scrollWheelZoom: true,
+        zoomAnimation: false,
+        fadeAnimation: false,
       });
 
       // CartoDB Voyager tiles (consistent with LeafletMap)
       if (cartoApiKey) {
-        L.tileLayer(
+        const tileLayer = L.tileLayer(
           `https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png?key=${encodeURIComponent(cartoApiKey)}`,
           {
             attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
             maxZoom: 19,
           }
-        ).addTo(map);
+        );
+        tileLayer.on('tileerror', () => {
+          if (!isDisposed) setTileError(true);
+        });
+        tileLayer.addTo(map);
       } else if (!hasWarnedMissingCartoKey) {
         console.warn('Map tiles need a CARTO API key — see README');
         hasWarnedMissingCartoKey = true;
@@ -118,16 +126,27 @@ export const LocationPickerMap: React.FC<LocationPickerMapProps> = ({
     }
 
     const resizeObserver = new ResizeObserver(() => {
-      if (mapInstanceRef.current) {
-        mapInstanceRef.current.invalidateSize();
+      if (!isDisposed && mapInstanceRef.current) {
+        try {
+          mapInstanceRef.current.invalidateSize(false);
+        } catch {
+          // Ignore resize events during teardown
+        }
       }
     });
     resizeObserver.observe(mapContainerRef.current);
 
     return () => {
+      isDisposed = true;
       resizeObserver.disconnect();
       if (mapInstanceRef.current) {
-        mapInstanceRef.current.remove();
+        try {
+          mapInstanceRef.current.stop();
+          mapInstanceRef.current.off();
+          mapInstanceRef.current.remove();
+        } catch {
+          // Ignore teardown errors
+        }
         mapInstanceRef.current = null;
         markerRef.current = null;
       }
@@ -153,13 +172,17 @@ export const LocationPickerMap: React.FC<LocationPickerMapProps> = ({
           className="w-full h-full"
           aria-label="Interactive location picker map"
         />
-        {!cartoApiKey && (
+        {(!cartoApiKey || tileError) && (
           <div
             role="status"
-            className="absolute top-3 left-3 z-[1000] bg-white/95 backdrop-blur-xs px-3 py-1.5 rounded text-xs border border-[#E2DFD2] flex items-center gap-2 text-[#252923]"
+            className="absolute top-3 left-3 right-3 z-[1000] bg-white/95 backdrop-blur-xs px-3 py-1.5 rounded text-xs border border-[#E2DFD2] flex items-center gap-2 text-[#252923]"
           >
             <span className="w-2 h-2 rounded-full bg-[#C77A54] shrink-0" aria-hidden="true" />
-            <span>Map tiles need a CARTO API key — see README</span>
+            <span>
+              {!cartoApiKey
+                ? 'Map tiles need a CARTO API key — see README'
+                : 'Map tiles could not load — you can still click to pick coordinates or enter them manually.'}
+            </span>
           </div>
         )}
       </div>

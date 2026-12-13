@@ -1,0 +1,13 @@
+/**
+ * Escapes HTML special characters before interpolating user-provided text
+ * into string-based DOM/popup templates (such as Leaflet popups).
+ */
+export function escapeHtml(value: unknown): string {
+  const str = value === null || value === undefined ? '' : String(value);
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}

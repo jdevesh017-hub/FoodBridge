@@ -27,6 +27,18 @@ const LEGACY_DEMANDS_KEY = 'foodbridge_demands_v1';
 
 type StorageListener = () => void;
 
+/**
+ * Demo/seed accounts and operational demo records are enabled ONLY in local dev
+ * or when VITE_DEMO_MODE === 'true'. Normal production builds hydrate empty arrays.
+ */
+export function isDemoEnvironmentEnabled(): boolean {
+  try {
+    return Boolean(import.meta.env?.DEV || import.meta.env?.VITE_DEMO_MODE === 'true');
+  } catch {
+    return false;
+  }
+}
+
 class StorageAdapter {
   private listeners: Set<StorageListener> = new Set();
   private memoryCache: Map<string, string> = new Map();
@@ -63,7 +75,7 @@ class StorageAdapter {
   /**
    * Versioned schema initialization and migration handling.
    */
-  private ensureInitialized(): void {
+  private ensureInitialized(demoEnabled = isDemoEnvironmentEnabled()): void {
     if (typeof window === 'undefined' && typeof localStorage === 'undefined') return;
 
     const currentVersionStr = this.safeGetItem(SCHEMA_VERSION_KEY);
@@ -74,17 +86,17 @@ class StorageAdapter {
       this.safeSetItem(SCHEMA_VERSION_KEY, String(SCHEMA_VERSION));
     }
 
-    // Initialize missing keys with defaults
+    // Initialize missing keys: seed demo baseline ONLY when dev/demo mode is active
     if (!this.safeGetItem(DONATIONS_STORAGE_KEY)) {
-      this.safeSetItem(DONATIONS_STORAGE_KEY, JSON.stringify(SEED_DONATIONS));
+      this.safeSetItem(DONATIONS_STORAGE_KEY, JSON.stringify(demoEnabled ? SEED_DONATIONS : []));
     }
 
     if (!this.safeGetItem(USERS_STORAGE_KEY)) {
-      this.safeSetItem(USERS_STORAGE_KEY, JSON.stringify(SEED_USERS));
+      this.safeSetItem(USERS_STORAGE_KEY, JSON.stringify(demoEnabled ? SEED_USERS : []));
     }
 
     if (!this.safeGetItem(DEMANDS_STORAGE_KEY)) {
-      this.safeSetItem(DEMANDS_STORAGE_KEY, JSON.stringify(SEED_DEMAND_REQUESTS));
+      this.safeSetItem(DEMANDS_STORAGE_KEY, JSON.stringify(demoEnabled ? SEED_DEMAND_REQUESTS : []));
     }
 
     if (!this.safeGetItem(AUDIT_STORAGE_KEY)) {
@@ -199,16 +211,37 @@ class StorageAdapter {
   // --- Donations Storage ---
 
   public getDonations(): FoodDonation[] {
+    const fallback = isDemoEnvironmentEnabled() ? SEED_DONATIONS : [];
     try {
       const raw = this.safeGetItem(DONATIONS_STORAGE_KEY);
-      if (!raw) return SEED_DONATIONS;
+      if (!raw) return fallback;
       const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return SEED_DONATIONS;
-      // Filter out malformed records safely
-      return parsed.filter((d: any) => d && typeof d === 'object' && d.id && d.status);
+      if (!Array.isArray(parsed)) return fallback;
+      // Preserve all valid records while isolating/ignoring malformed entries and normalizing optional arrays
+      return parsed
+        .filter(
+          (d: any) =>
+            d &&
+            typeof d === 'object' &&
+            typeof d.id === 'string' &&
+            typeof d.status === 'string' &&
+            typeof d.foodName === 'string' &&
+            d.quantity &&
+            typeof d.quantity === 'object' &&
+            typeof d.quantity.donorEstimatedKg === 'number' &&
+            Number.isFinite(d.quantity.donorEstimatedKg) &&
+            d.safety &&
+            typeof d.safety === 'object' &&
+            typeof d.safety.storageCondition === 'string'
+        )
+        .map((d: any) => ({
+          ...d,
+          timeline: Array.isArray(d.timeline) ? d.timeline : [],
+          dietaryTags: Array.isArray(d.dietaryTags) ? d.dietaryTags : [],
+        }));
     } catch (err) {
-      console.error('[StorageAdapter] Malformed donations in storage, reverting to seed baseline:', err);
-      return SEED_DONATIONS;
+      console.error('[StorageAdapter] Malformed donations in storage, using safe fallback:', err);
+      return fallback;
     }
   }
 
@@ -224,15 +257,23 @@ class StorageAdapter {
   // --- Users Storage ---
 
   public getUsers(): UserProfile[] {
+    const fallback = isDemoEnvironmentEnabled() ? SEED_USERS : [];
     try {
       const raw = this.safeGetItem(USERS_STORAGE_KEY);
-      if (!raw) return SEED_USERS;
+      if (!raw) return fallback;
       const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return SEED_USERS;
-      return parsed.filter((u: any) => u && typeof u === 'object' && u.id && u.role);
+      if (!Array.isArray(parsed)) return fallback;
+      return parsed.filter(
+        (u: any) =>
+          u &&
+          typeof u === 'object' &&
+          typeof u.id === 'string' &&
+          typeof u.role === 'string' &&
+          typeof u.email === 'string'
+      );
     } catch (err) {
       console.error('[StorageAdapter] Malformed users in storage:', err);
-      return SEED_USERS;
+      return fallback;
     }
   }
 
@@ -252,12 +293,27 @@ class StorageAdapter {
       const raw = this.safeGetItem(ACTIVE_USER_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object' && parsed.role) {
-          return parsed;
+        if (parsed && typeof parsed === 'object' && typeof parsed.role === 'string') {
+          if (parsed.role === 'public') {
+            return { role: 'public', profile: null, isDemoMode: Boolean(parsed.isDemoMode) };
+          }
+          if (
+            ['donor', 'ngo', 'volunteer'].includes(parsed.role) &&
+            parsed.profile &&
+            typeof parsed.profile === 'object' &&
+            typeof parsed.profile.id === 'string' &&
+            parsed.profile.role === parsed.role
+          ) {
+            return {
+              role: parsed.role,
+              profile: parsed.profile,
+              isDemoMode: Boolean(parsed.isDemoMode),
+            };
+          }
         }
       }
     } catch {
-      // fallback
+      // fallback to public session
     }
     return { role: 'public', profile: null, isDemoMode: false };
   }
@@ -277,13 +333,24 @@ class StorageAdapter {
   // --- NGO Demand Requests Storage ---
 
   public getDemandRequests(): NgoDemandRequest[] {
+    const fallback = isDemoEnvironmentEnabled() ? SEED_DEMAND_REQUESTS : [];
     try {
       const raw = this.safeGetItem(DEMANDS_STORAGE_KEY);
-      if (!raw) return SEED_DEMAND_REQUESTS;
+      if (!raw) return fallback;
       const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : SEED_DEMAND_REQUESTS;
+      if (!Array.isArray(parsed)) return fallback;
+      return parsed.filter(
+        (d: any) =>
+          d &&
+          typeof d === 'object' &&
+          typeof d.id === 'string' &&
+          typeof d.ngoId === 'string' &&
+          typeof d.category === 'string' &&
+          typeof d.requestedDailyKg === 'number' &&
+          Number.isFinite(d.requestedDailyKg)
+      );
     } catch {
-      return SEED_DEMAND_REQUESTS;
+      return fallback;
     }
   }
 
@@ -341,6 +408,7 @@ class StorageAdapter {
    * user-created donations, custom registered users, or user demands.
    */
   public resetDemoData(): void {
+    if (!isDemoEnvironmentEnabled()) return;
     // 1. Preserve user-created donations
     const currentDonations = this.getDonations();
     const userDonations = currentDonations.filter((d) => d.origin === 'user_created');
@@ -359,12 +427,12 @@ class StorageAdapter {
   }
 
   /**
-   * Hard reset for testing or factory reset.
+   * Hard reset for testing or factory reset. Respects dev/demo vs production initialization mode.
    */
-  public resetAll(): void {
-    this.safeSetItem(DONATIONS_STORAGE_KEY, JSON.stringify(SEED_DONATIONS));
-    this.safeSetItem(USERS_STORAGE_KEY, JSON.stringify(SEED_USERS));
-    this.safeSetItem(DEMANDS_STORAGE_KEY, JSON.stringify(SEED_DEMAND_REQUESTS));
+  public resetAll(demoEnabled = isDemoEnvironmentEnabled()): void {
+    this.safeSetItem(DONATIONS_STORAGE_KEY, JSON.stringify(demoEnabled ? SEED_DONATIONS : []));
+    this.safeSetItem(USERS_STORAGE_KEY, JSON.stringify(demoEnabled ? SEED_USERS : []));
+    this.safeSetItem(DEMANDS_STORAGE_KEY, JSON.stringify(demoEnabled ? SEED_DEMAND_REQUESTS : []));
     this.safeSetItem(AUDIT_STORAGE_KEY, JSON.stringify([]));
     this.safeSetItem(ACTIVE_USER_STORAGE_KEY, JSON.stringify({ role: 'public', profile: null, isDemoMode: false }));
     this.notify();

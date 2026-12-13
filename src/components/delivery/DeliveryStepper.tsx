@@ -116,7 +116,6 @@ export const DeliveryStepper: React.FC<DeliveryStepperProps> = ({
         {DELIVERY_STEPS.map((step, idx) => {
           const isCompleted = idx < activeIndex || (idx === 3 && stepInfo.isComplete);
           const isCurrent = idx === activeIndex && !stepInfo.isComplete;
-          const isUpcoming = idx > activeIndex;
 
           return (
             <React.Fragment key={step.id}>

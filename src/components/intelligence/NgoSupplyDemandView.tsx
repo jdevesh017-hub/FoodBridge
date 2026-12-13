@@ -256,8 +256,8 @@ export const NgoSupplyDemandView: React.FC<NgoSupplyDemandViewProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <label htmlFor="ngo-sd-origin" className="text-[#50544C] font-medium">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <label htmlFor="ngo-sd-origin" className="text-[#50544C] font-medium shrink-0">
             Records:
           </label>
           <select
@@ -265,7 +265,7 @@ export const NgoSupplyDemandView: React.FC<NgoSupplyDemandViewProps> = ({
             aria-label="Data source filter"
             value={dataOrigin}
             onChange={(e) => setDataOrigin(e.target.value as 'all' | 'user_created' | 'curated_demo')}
-            className="min-h-[38px] px-3 py-1.5 bg-[#F7F6F0] border border-[#E2DFD2] rounded-lg text-[#252923] text-base sm:text-xs"
+            className="min-h-[38px] max-w-full px-3 py-1.5 bg-[#F7F6F0] border border-[#E2DFD2] rounded-lg text-[#252923] text-base sm:text-xs"
           >
             <option value="all">All organization records</option>
             <option value="user_created">Live session records only</option>
@@ -546,9 +546,9 @@ export const NgoSupplyDemandView: React.FC<NgoSupplyDemandViewProps> = ({
       {/* Separate Historical Confirmed Receipts + Planning Insights */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Historical Confirmed Receipts (Kept Separate from Daily Targets) */}
-        <div className="lg:col-span-7 bg-white p-5 sm:p-6 rounded-xl border border-[#E2DFD2] space-y-4">
+        <div className="lg:col-span-7 min-w-0 bg-white p-5 sm:p-6 rounded-xl border border-[#E2DFD2] space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#E2DFD2]">
-            <div>
+            <div className="min-w-0">
               <h2 className="font-editorial text-lg font-bold text-[#183D2B]">
                 Historical Confirmed Receipts
               </h2>
@@ -559,7 +559,7 @@ export const NgoSupplyDemandView: React.FC<NgoSupplyDemandViewProps> = ({
             <div
               role="group"
               aria-label="Historical receipts window"
-              className="inline-flex items-center gap-1 bg-[#E8EDE2] p-1 rounded-lg self-start"
+              className="inline-flex flex-wrap items-center gap-1 bg-[#E8EDE2] p-1 rounded-lg self-start max-w-full"
             >
               {HISTORICAL_RANGES.map((opt) => (
                 <button
@@ -578,7 +578,7 @@ export const NgoSupplyDemandView: React.FC<NgoSupplyDemandViewProps> = ({
             </div>
           </div>
 
-          <div className="flex items-baseline justify-between p-3.5 rounded-lg bg-[#F7F6F0] border border-[#E2DFD2] text-xs">
+          <div className="flex flex-wrap items-baseline justify-between gap-2 p-3.5 rounded-lg bg-[#F7F6F0] border border-[#E2DFD2] text-xs">
             <span className="font-medium text-[#50544C]">
               Total Confirmed Delivered ({HISTORICAL_RANGES.find((h) => h.id === historyRange)?.label}):
             </span>

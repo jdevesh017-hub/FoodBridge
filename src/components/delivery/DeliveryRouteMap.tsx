@@ -1,8 +1,9 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { DonationStatus } from '../../types';
 import { getDeliveryRouteCoordinates, getDeliveryStepInfo } from '../../utils/deliveryStepMapping';
+import { escapeHtml } from '../../utils/escapeHtml';
 
 export interface DeliveryRouteMapProps {
   donorLat?: number | null;
@@ -38,6 +39,7 @@ export const DeliveryRouteMap: React.FC<DeliveryRouteMapProps> = ({
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
   const layersGroupRef = useRef<L.LayerGroup | null>(null);
+  const [tileError, setTileError] = useState(false);
 
   const routeCoords = getDeliveryRouteCoordinates(donorLat, donorLng, ngoLat, ngoLng, status);
 
@@ -59,10 +61,17 @@ export const DeliveryRouteMap: React.FC<DeliveryRouteMapProps> = ({
       // Warm, muted CartoDB Voyager tiles matching brand tone
       const cartoApiKey = import.meta.env.VITE_CARTO_API_KEY;
       if (cartoApiKey) {
-        L.tileLayer(`https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png?key=${encodeURIComponent(cartoApiKey)}`, {
-          attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
-          maxZoom: 19,
-        }).addTo(map);
+        const tileLayer = L.tileLayer(
+          `https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png?key=${encodeURIComponent(cartoApiKey)}`,
+          {
+            attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+            maxZoom: 19,
+          }
+        );
+        tileLayer.on('tileerror', () => {
+          if (!isDisposed) setTileError(true);
+        });
+        tileLayer.addTo(map);
       }
 
       mapInstanceRef.current = map;
@@ -129,7 +138,7 @@ export const DeliveryRouteMap: React.FC<DeliveryRouteMapProps> = ({
       `;
       return L.divIcon({
         className: 'custom-leaflet-marker',
-        html: `<div style="display:flex;align-items:center;justify-content:center;filter:drop-shadow(0 2px 4px rgba(0,0,0,0.25));" title="${label}">${svg}</div>`,
+        html: `<div style="display:flex;align-items:center;justify-content:center;filter:drop-shadow(0 2px 4px rgba(0,0,0,0.25));" title="${escapeHtml(label)}">${svg}</div>`,
         iconSize: [28, 28],
         iconAnchor: [14, 14],
       });
@@ -157,7 +166,7 @@ export const DeliveryRouteMap: React.FC<DeliveryRouteMapProps> = ({
     }).bindPopup(`
       <div style="font-family:'Plus Jakarta Sans',sans-serif;font-size:12px;padding:2px;">
         <span style="font-size:10px;text-transform:uppercase;color:#647C50;font-weight:700;">Pickup Location</span>
-        <h4 style="font-family:'Playfair Display',serif;font-size:14px;color:#183D2B;margin:2px 0 0 0;font-weight:700;">${donorName}</h4>
+        <h4 style="font-family:'Playfair Display',serif;font-size:14px;color:#183D2B;margin:2px 0 0 0;font-weight:700;">${escapeHtml(donorName)}</h4>
       </div>
     `);
     layers.addLayer(donorMarker);
@@ -168,7 +177,7 @@ export const DeliveryRouteMap: React.FC<DeliveryRouteMapProps> = ({
     }).bindPopup(`
       <div style="font-family:'Plus Jakarta Sans',sans-serif;font-size:12px;padding:2px;">
         <span style="font-size:10px;text-transform:uppercase;color:#C77A54;font-weight:700;">Drop-off Location</span>
-        <h4 style="font-family:'Playfair Display',serif;font-size:14px;color:#183D2B;margin:2px 0 0 0;font-weight:700;">${ngoName}</h4>
+        <h4 style="font-family:'Playfair Display',serif;font-size:14px;color:#183D2B;margin:2px 0 0 0;font-weight:700;">${escapeHtml(ngoName)}</h4>
       </div>
     `);
     layers.addLayer(ngoMarker);
@@ -179,8 +188,8 @@ export const DeliveryRouteMap: React.FC<DeliveryRouteMapProps> = ({
       zIndexOffset: 500,
     }).bindPopup(`
       <div style="font-family:'Plus Jakarta Sans',sans-serif;font-size:12px;padding:2px;">
-        <span style="font-size:10px;text-transform:uppercase;color:#183D2B;font-weight:700;">Courier Tracker</span>
-        <h4 style="font-size:13px;color:#183D2B;margin:2px 0 0 0;font-weight:700;">${stepInfo.stepLabel}</h4>
+        <span style="font-size:10px;text-transform:uppercase;color:#183D2B;font-weight:700;">Status-Based Route Stage</span>
+        <h4 style="font-size:13px;color:#183D2B;margin:2px 0 0 0;font-weight:700;">${escapeHtml(stepInfo.stepLabel)}</h4>
         <p style="font-size:11px;color:#50544C;margin:2px 0 0 0;">Phase: ${stepInfo.courierLocationPhase === 'donor' ? 'At Collection Point' : stepInfo.courierLocationPhase === 'midpoint' ? 'En Route to Shelter' : 'At NGO Facility'}</p>
       </div>
     `);
@@ -203,14 +212,18 @@ export const DeliveryRouteMap: React.FC<DeliveryRouteMapProps> = ({
       aria-label="Delivery route map showing transit path from donor to NGO facility"
     >
       <div ref={mapContainerRef} className="w-full h-full" />
-      {/* Fallback Notice when CARTO API key is missing */}
-      {!import.meta.env.VITE_CARTO_API_KEY && (
+      {/* Fallback Notice when CARTO API key is missing or tiles fail */}
+      {(!import.meta.env.VITE_CARTO_API_KEY || tileError) && (
         <div
           role="status"
-          className="absolute top-2.5 left-2.5 z-[1000] bg-white/95 backdrop-blur-xs px-3 py-1.5 rounded text-xs shadow-xs border border-[#E2DFD2] flex items-center gap-2 text-[#252923]"
+          className="absolute top-2.5 left-2.5 right-2.5 z-[1000] bg-white/95 backdrop-blur-xs px-3 py-1.5 rounded text-xs shadow-xs border border-[#E2DFD2] flex items-center gap-2 text-[#252923]"
         >
           <span className="w-2 h-2 rounded-full bg-[#C77A54] shrink-0" aria-hidden="true" />
-          <span>Map tiles need a CARTO API key — see README</span>
+          <span>
+            {!import.meta.env.VITE_CARTO_API_KEY
+              ? 'Map tiles need a CARTO API key — see README'
+              : 'Map tiles could not load — route waypoints remain visible based on delivery status.'}
+          </span>
         </div>
       )}
       {/* Route Legend */}

@@ -5,7 +5,7 @@
  * and handover verification.
  */
 
-import { DonationStatus, FoodDonation, VolunteerTask } from '../types';
+import { FoodDonation } from '../types';
 import { deliveryRepository, donationRepository, auditEventRepository } from '../repositories';
 import { LifecycleManager } from './lifecycleManager';
 import { DOCUMENTED_SAFETY_THRESHOLDS } from './fssaiSafetyRules';

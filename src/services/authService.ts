@@ -5,7 +5,7 @@
  */
 
 import { UserProfile, UserRole } from '../types';
-import { storageAdapter } from './storageAdapter';
+import { isDemoEnvironmentEnabled, storageAdapter } from './storageAdapter';
 import { userRepository } from '../repositories';
 
 export class AuthService {
@@ -117,6 +117,10 @@ export class AuthService {
   public signInWithDemoPersona(role: 'donor' | 'ngo' | 'volunteer' | 'public'): UserProfile | null {
     if (role === 'public') {
       storageAdapter.setSession('public', null, false);
+      return null;
+    }
+
+    if (!isDemoEnvironmentEnabled()) {
       return null;
     }
 

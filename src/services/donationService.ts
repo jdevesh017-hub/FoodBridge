@@ -4,8 +4,8 @@
  * timeline auditing, 4-tier quantity tracking, and FSSAI safety evaluations.
  */
 
-import { DonationStatus, FoodCategory, FoodDonation, QuantityLedger, StorageCondition, DietaryTag, TemperatureUnit, PackagingCondition, AuditEvent, UserRole } from '../types';
-import { evaluateFoodSafetyAssessment, evaluateFssaiFoodSafety, convertToCelsius } from './fssaiSafetyRules';
+import { FoodCategory, FoodDonation, QuantityLedger, StorageCondition, DietaryTag, TemperatureUnit, PackagingCondition, AuditEvent, UserRole } from '../types';
+import { evaluateFoodSafetyAssessment, convertToCelsius } from './fssaiSafetyRules';
 import { donationRepository, reservationRepository, auditEventRepository } from '../repositories';
 import { LifecycleManager } from './lifecycleManager';
 

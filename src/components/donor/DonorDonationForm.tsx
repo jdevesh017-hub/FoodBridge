@@ -94,14 +94,6 @@ const STORAGE_OPTIONS_BY_CATEGORY: Record<FoodCategory, { value: StorageConditio
   ],
 };
 
-const DEFAULT_STORAGE_BY_CATEGORY: Record<FoodCategory, StorageCondition> = {
-  prepared_meals: 'hot_held',
-  dairy_chilled: 'refrigerated',
-  bakery_grains: 'ambient',
-  fresh_produce: 'ambient',
-  packaged_dry: 'ambient',
-};
-
 const DIETARY_OPTIONS: { value: DietaryTag; label: string }[] = [
   { value: 'vegetarian', label: 'Vegetarian' },
   { value: 'vegan', label: 'Vegan' },

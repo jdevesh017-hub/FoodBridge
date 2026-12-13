@@ -1,7 +1,6 @@
 import React, { useState, useMemo } from 'react';
-import { FoodDonation, AuditEvent } from '../../types';
-import { ShieldCheck, AlertTriangle, AlertCircle, X, Thermometer, Clock, PackageCheck, BookOpen, History, Info, ListOrdered, User, FileText } from 'lucide-react';
-import { DOCUMENTED_SAFETY_THRESHOLDS } from '../../services/fssaiSafetyRules';
+import { FoodDonation } from '../../types';
+import { ShieldCheck, AlertTriangle, AlertCircle, X, Thermometer, Clock, PackageCheck, BookOpen, History, ListOrdered, User, FileText } from 'lucide-react';
 import { auditEventRepository } from '../../repositories';
 import { useModalA11y } from '../../hooks/useModalA11y';
 

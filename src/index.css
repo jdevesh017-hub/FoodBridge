@@ -86,6 +86,10 @@
     margin: 12mm;
   }
 
+  body.fb-printing-receipt {
+    background-color: #FFFFFF !important;
+  }
+
   body.fb-printing-receipt * {
     visibility: hidden;
   }

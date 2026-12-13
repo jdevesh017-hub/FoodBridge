@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, lazy, Suspense } from 'react';
+import { useState, useEffect, useCallback, lazy, Suspense } from 'react';
 import { FoodDonation, UserRole } from './types';
 import { storageAdapter } from './services/storageAdapter';
 import { authService } from './services/authService';
@@ -57,9 +57,69 @@ interface ToastItem {
   type: 'info' | 'success' | 'warning' | 'error';
 }
 
+const VALID_VIEWS = new Set([
+  'landing',
+  'how_it_works',
+  'login',
+  'register',
+  'donor_dashboard',
+  'donor_donations',
+  'donor_create',
+  'donor_history',
+  'ngo_overview',
+  'ngo_discover',
+  'ngo_reservations',
+  'ngo_deliveries',
+  'ngo_history',
+  'volunteer_dashboard',
+  'volunteer_available',
+  'volunteer_active',
+  'volunteer_history',
+  'intelligence',
+  'safety',
+  'impact',
+]);
+
+function getViewFromHash(): string | null {
+  if (typeof window === 'undefined') return null;
+  const rawHash = window.location.hash.replace(/^#\/?/, '').trim();
+  if (!rawHash) return 'landing';
+  return VALID_VIEWS.has(rawHash) ? rawHash : null;
+}
+
+function syncHashForView(view: string, replace = false): void {
+  if (typeof window === 'undefined' || typeof window.history === 'undefined') return;
+  const targetHash = view === 'landing' ? '#/' : `#/${view}`;
+  if (window.location.hash === targetHash) return;
+  try {
+    if (replace) {
+      window.history.replaceState({ view }, '', targetHash);
+    } else {
+      window.history.pushState({ view }, '', targetHash);
+    }
+  } catch {
+    // Ignore history state restrictions in non-standard contexts
+  }
+}
+
 export default function App() {
   const [session, setSession] = useState(authService.getCurrentSession());
-  const [currentView, setCurrentView] = useState<string>('landing');
+  const [currentView, setCurrentView] = useState<string>(() => {
+    const hashView = getViewFromHash();
+    if (!hashView) return 'landing';
+    const initialSession = authService.getCurrentSession();
+    const needsDonor = ['donor_dashboard', 'donor_donations', 'donor_create', 'donor_history'].includes(hashView);
+    const needsNgo = ['ngo_overview', 'ngo_discover', 'ngo_reservations', 'ngo_deliveries', 'ngo_history'].includes(hashView);
+    const needsVol = ['volunteer_dashboard', 'volunteer_available', 'volunteer_active', 'volunteer_history'].includes(hashView);
+    if (
+      (needsDonor && initialSession.role !== 'donor') ||
+      (needsNgo && initialSession.role !== 'ngo') ||
+      (needsVol && initialSession.role !== 'volunteer')
+    ) {
+      return 'login';
+    }
+    return hashView;
+  });
   const [auditingDonation, setAuditingDonation] = useState<FoodDonation | null>(null);
   const [registerInitialRole, setRegisterInitialRole] = useState<RegistrableRole | null>(null);
   const [hasUnsavedDonationChanges, setHasUnsavedDonationChanges] = useState(false);
@@ -88,6 +148,11 @@ export default function App() {
     ['ngo_overview', 'ngo_discover', 'ngo_reservations', 'ngo_deliveries', 'ngo_history'].includes(view);
   const isVolunteerView = (view: string) =>
     ['volunteer_dashboard', 'volunteer_available', 'volunteer_active', 'volunteer_history'].includes(view);
+
+  const navigateToView = useCallback((view: string, replace = false) => {
+    setCurrentView(view);
+    syncHashForView(view, replace);
+  }, []);
 
   const handleNavigate = (view: string) => {
     if (isDonorView(view) && session.role !== 'donor') {
@@ -118,27 +183,65 @@ export default function App() {
       return;
     }
     if (view === 'how_it_works' && (currentView === 'landing' || currentView === 'how_it_works')) {
-      setCurrentView('how_it_works');
+      navigateToView('how_it_works');
       const el = document.getElementById('how_it_works');
       if (el) {
         el.scrollIntoView({ behavior: 'smooth' });
       }
       return;
     }
-    setCurrentView(view);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    navigateToView(view);
+    window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
-  // Route guard: ensure current view matches active session role
+  // Route guard & URL hash sync on session changes
   useEffect(() => {
     if (isDonorView(currentView) && session.role !== 'donor') {
-      setCurrentView('login');
+      navigateToView('login', true);
     } else if (isNgoView(currentView) && session.role !== 'ngo') {
-      setCurrentView('login');
+      navigateToView('login', true);
     } else if (isVolunteerView(currentView) && session.role !== 'volunteer') {
-      setCurrentView('login');
+      navigateToView('login', true);
     }
-  }, [currentView, session.role]);
+  }, [currentView, session.role, navigateToView]);
+
+  // Browser Back / Forward navigation support
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePopState = () => {
+      const targetView = getViewFromHash() || 'landing';
+      if (
+        hasUnsavedDonationChanges &&
+        currentView === 'donor_create' &&
+        targetView !== 'donor_create' &&
+        !window.confirm('You have unsaved changes in your donation form. Discard changes and leave?')
+      ) {
+        syncHashForView('donor_create', true);
+        return;
+      }
+      if (targetView !== 'donor_create' && hasUnsavedDonationChanges) {
+        setHasUnsavedDonationChanges(false);
+      }
+
+      const activeSession = authService.getCurrentSession();
+      if (
+        (isDonorView(targetView) && activeSession.role !== 'donor') ||
+        (isNgoView(targetView) && activeSession.role !== 'ngo') ||
+        (isVolunteerView(targetView) && activeSession.role !== 'volunteer')
+      ) {
+        navigateToView('login', true);
+        return;
+      }
+
+      setCurrentView(targetView);
+      if (targetView !== 'how_it_works') {
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [currentView, hasUnsavedDonationChanges, navigateToView]);
 
   const confirmDiscardUnsavedChanges = () => {
     if (!hasUnsavedDonationChanges) return true;
@@ -152,13 +255,13 @@ export default function App() {
     setHasUnsavedDonationChanges(false);
     if (role === 'public') {
       authService.signOut();
-      setCurrentView('landing');
+      navigateToView('landing');
       showToast('Switched to Public view.', 'info');
     } else {
       authService.signInWithDemoPersona(role);
-      if (role === 'donor') setCurrentView('donor_dashboard');
-      if (role === 'ngo') setCurrentView('ngo_overview');
-      if (role === 'volunteer') setCurrentView('volunteer_dashboard');
+      if (role === 'donor') navigateToView('donor_dashboard');
+      if (role === 'ngo') navigateToView('ngo_overview');
+      if (role === 'volunteer') navigateToView('volunteer_dashboard');
       showToast(`Switched to ${role.toUpperCase()} Portal (Demo).`, 'info');
     }
   };
@@ -171,7 +274,7 @@ export default function App() {
 
   const handleSignOut = () => {
     authService.signOut();
-    setCurrentView('landing');
+    navigateToView('landing');
     showToast('Signed out successfully.', 'info');
   };
 
@@ -180,10 +283,10 @@ export default function App() {
     preselectedRole?: RegistrableRole
   ) => {
     if (tab === 'signin') {
-      setCurrentView('login');
+      navigateToView('login');
     } else {
       setRegisterInitialRole(preselectedRole ?? null);
-      setCurrentView('register');
+      navigateToView('register');
     }
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
@@ -195,10 +298,10 @@ export default function App() {
   }, [currentView]);
 
   const handleAuthenticated = (role: UserRole) => {
-    if (role === 'donor') setCurrentView('donor_dashboard');
-    else if (role === 'ngo') setCurrentView('ngo_overview');
-    else if (role === 'volunteer') setCurrentView('volunteer_dashboard');
-    else setCurrentView('landing');
+    if (role === 'donor') navigateToView('donor_dashboard');
+    else if (role === 'ngo') navigateToView('ngo_overview');
+    else if (role === 'volunteer') navigateToView('volunteer_dashboard');
+    else navigateToView('landing');
   };
 
   useEffect(() => {
