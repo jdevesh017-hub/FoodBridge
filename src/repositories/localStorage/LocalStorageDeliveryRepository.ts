@@ -307,6 +307,20 @@ export class LocalStorageDeliveryRepository implements IDeliveryRepository {
       };
     }
 
+    if (item.status === 'disputed' || item.status === 'delivery_issue' || item.discrepancyReport) {
+      return {
+        success: false,
+        error: 'Cannot confirm receipt while a delivery issue or dispute is unresolved.',
+      };
+    }
+
+    if (item.status !== 'awaiting_ngo_confirmation') {
+      return {
+        success: false,
+        error: `Cannot confirm receipt until delivery arrives for NGO confirmation (current status: '${item.status.replace(/_/g, ' ')}').`,
+      };
+    }
+
     const transitionCheck = LifecycleManager.validateTransition(item.status, 'delivered');
     if (!transitionCheck.allowed) {
       return {

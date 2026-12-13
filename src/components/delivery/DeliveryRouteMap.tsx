@@ -44,6 +44,7 @@ export const DeliveryRouteMap: React.FC<DeliveryRouteMapProps> = ({
   useEffect(() => {
     // If coordinates are missing on either side, don't initialize Leaflet
     if (!mapContainerRef.current || !routeCoords) return;
+    let isDisposed = false;
 
     if (!mapInstanceRef.current) {
       const map = L.map(mapContainerRef.current, {
@@ -51,6 +52,8 @@ export const DeliveryRouteMap: React.FC<DeliveryRouteMapProps> = ({
         zoom: 13,
         zoomControl: true,
         scrollWheelZoom: false,
+        zoomAnimation: false,
+        fadeAnimation: false,
       });
 
       // Warm, muted CartoDB Voyager tiles matching brand tone
@@ -67,8 +70,12 @@ export const DeliveryRouteMap: React.FC<DeliveryRouteMapProps> = ({
     }
 
     const resizeObserver = new ResizeObserver(() => {
-      if (mapInstanceRef.current) {
-        mapInstanceRef.current.invalidateSize();
+      if (!isDisposed && mapInstanceRef.current) {
+        try {
+          mapInstanceRef.current.invalidateSize(false);
+        } catch {
+          // Ignore teardown resize events
+        }
       }
     });
 
@@ -77,10 +84,18 @@ export const DeliveryRouteMap: React.FC<DeliveryRouteMapProps> = ({
     }
 
     return () => {
+      isDisposed = true;
       resizeObserver.disconnect();
       if (mapInstanceRef.current) {
-        mapInstanceRef.current.remove();
+        try {
+          mapInstanceRef.current.stop();
+          mapInstanceRef.current.off();
+          mapInstanceRef.current.remove();
+        } catch {
+          // Ignore teardown errors if container already detached
+        }
         mapInstanceRef.current = null;
+        layersGroupRef.current = null;
       }
     };
   }, [routeCoords !== null]);
@@ -173,7 +188,7 @@ export const DeliveryRouteMap: React.FC<DeliveryRouteMapProps> = ({
 
     // Fit bounds to show both points and courier cleanly
     const bounds = L.latLngBounds([routeCoords.donor, routeCoords.ngo, routeCoords.courier]);
-    map.fitBounds(bounds, { padding: [36, 36], maxZoom: 15 });
+    map.fitBounds(bounds, { padding: [36, 36], maxZoom: 15, animate: false });
   }, [routeCoords, status, donorName, ngoName]);
 
   // If coordinates are missing on either side, render nothing (render stepper only)

@@ -1,44 +1,45 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { donationService } from '../../services/donationService';
 import { volunteerService, calculateDistanceKm } from '../../services/volunteerService';
-import { FoodCategory, FoodDonation, UserProfile } from '../../types';
+import { demandRepository, reservationRepository } from '../../repositories';
+import { FoodCategory, FoodDonation, NgoDemandRequest, UserProfile } from '../../types';
 import { StatusBadge } from '../common/StatusBadge';
 import { AccessibleModal } from '../common/AccessibleModal';
-
-const LeafletMap = React.lazy(() => import('../map/LeafletMap').then((m) => ({ default: m.LeafletMap })));
-const DeliveryRouteMap = React.lazy(() => import('../delivery/DeliveryRouteMap'));
 import { DeliveryStepper } from '../delivery/DeliveryStepper';
+import { CountUp } from '../common/motion/CountUp';
 import { EmptyState } from '../common/EmptyState';
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowRight,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Compass,
+  FileText,
+  Filter,
+  HeartHandshake,
+  MapPin,
+  Plus,
+  RotateCcw,
+  ShieldCheck,
+  SlidersHorizontal,
+  Truck,
+  X,
+} from 'lucide-react';
+
+const LeafletMap = React.lazy(() =>
+  import('../map/LeafletMap').then((m) => ({ default: m.LeafletMap }))
+);
+const DeliveryRouteMap = React.lazy(() => import('../delivery/DeliveryRouteMap'));
 
 const MapFallback = () => (
-  <div className="h-full min-h-[300px] w-full bg-[#E8EDE2]/50 rounded-xl border border-[#E2DFD2] flex flex-col items-center justify-center gap-2 p-6">
+  <div className="h-full min-h-[220px] w-full bg-[#E8EDE2]/50 rounded-xl border border-[#E2DFD2] flex flex-col items-center justify-center gap-2 p-6">
     <div className="w-6 h-6 border-2 border-[#183D2B]/20 border-t-[#183D2B] rounded-full animate-spin" />
-    <span className="text-xs text-[#647C50]">Loading live route map...</span>
+    <span className="text-xs text-[#647C50]">Loading map...</span>
   </div>
 );
-import {
-  Filter,
-  MapPin,
-  Clock,
-  ShieldCheck,
-  Check,
-  AlertCircle,
-  ArrowRight,
-  X,
-  HeartHandshake,
-  Eye,
-  Scale,
-  FileText,
-  AlertTriangle,
-  Info,
-  BarChart3,
-  Truck,
-  RotateCcw,
-  CheckCircle2,
-  PackageCheck,
-  Layers,
-  Inbox
-} from 'lucide-react';
 
 interface NgoDashboardProps {
   user: UserProfile | null;
@@ -48,6 +49,76 @@ interface NgoDashboardProps {
   initialTab?: 'overview' | 'discover' | 'reservations' | 'deliveries' | 'history';
 }
 
+const CLAIMED_ACTIVE_STATUSES = [
+  'reserved',
+  'assigned',
+  'arrived_at_donor',
+  'picked_up',
+  'in_transit',
+  'awaiting_ngo_confirmation',
+  'delivery_issue',
+  'disputed',
+];
+
+const INCOMING_DELIVERY_STATUSES = [
+  'assigned',
+  'arrived_at_donor',
+  'picked_up',
+  'in_transit',
+  'awaiting_ngo_confirmation',
+  'delivery_issue',
+  'disputed',
+];
+
+const READY_TO_RECEIVE_STATUSES = ['awaiting_ngo_confirmation'];
+
+const IN_TRANSIT_STAGE_STATUSES = ['assigned', 'arrived_at_donor', 'picked_up', 'in_transit'];
+
+function getEffectiveKg(d: FoodDonation): number {
+  return (
+    d.quantity.deliveredKg ||
+    d.quantity.pickupConfirmedKg ||
+    d.quantity.measuredKg ||
+    d.quantity.donorEstimatedKg
+  );
+}
+
+function getSafetyWarningLabel(donation: FoodDonation): string | null {
+  if (donation.safety.assessmentOutcome === 'REJECTED') {
+    return 'Safety check flagged: review holding time or temperature';
+  }
+  if (donation.safety.warnings && donation.safety.warnings.length > 0) {
+    return donation.safety.warnings[0];
+  }
+  if (donation.safety.assessmentOutcome === 'NEEDS_REVIEW') {
+    return 'Needs manual safety review upon handover';
+  }
+  if (donation.safety.assessmentOutcome === 'INCOMPLETE_INFORMATION') {
+    return 'Missing temperature or preparation time reading';
+  }
+  return null;
+}
+
+function getClaimAttentionPriority(status: FoodDonation['status']): number {
+  if (READY_TO_RECEIVE_STATUSES.includes(status)) return 0;
+  if (['picked_up', 'in_transit'].includes(status)) return 1;
+  if (['assigned', 'arrived_at_donor'].includes(status)) return 2;
+  return 3;
+}
+
+function hasAssignedVolunteer(d: FoodDonation): boolean {
+  return Boolean(d.assignedVolunteerId && d.assignedVolunteerName && d.status !== 'reserved');
+}
+
+function mapInitialTab(
+  tab: NgoDashboardProps['initialTab']
+): 'overview' | 'discover' | 'claims' | 'history' {
+  if (tab === 'discover') return 'discover';
+  if (tab === 'reservations' || tab === 'deliveries') return 'claims';
+  if (tab === 'history') return 'history';
+  return 'overview';
+}
+
 export const NgoDashboard: React.FC<NgoDashboardProps> = ({
   user,
   onViewSafetyAudit,
@@ -55,14 +126,100 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
   onNavigate,
   initialTab = 'overview',
 }) => {
-  const [activeTab, setActiveTab] = useState<'overview' | 'discover' | 'reservations' | 'deliveries' | 'history'>(initialTab);
+  const [activeTab, setActiveTab] = useState<'overview' | 'discover' | 'claims' | 'history'>(() =>
+    mapInitialTab(initialTab)
+  );
+  const [claimsFilter, setClaimsFilter] = useState<'all' | 'awaiting_volunteer' | 'in_transit' | 'ready'>(
+    initialTab === 'deliveries' ? 'in_transit' : 'all'
+  );
+  const [expandedRouteClaimId, setExpandedRouteClaimId] = useState<string | null>(null);
+
+  // Discover Food filters
   const [selectedDonationId, setSelectedDonationId] = useState<string | undefined>(undefined);
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [dietaryFilter, setDietaryFilter] = useState<string>('all');
   const [maxDistanceKm, setMaxDistanceKm] = useState<number>(25);
   const [minQuantityKg, setMinQuantityKg] = useState<number>(0);
   const [pickupDeadlineHours, setPickupDeadlineHours] = useState<number>(24);
+  const [showMoreFilters, setShowMoreFilters] = useState(false);
   const [mobileDiscoverView, setMobileDiscoverView] = useState<'list' | 'map'>('list');
+
+  // Modals
+  const [inspectDonation, setInspectDonation] = useState<FoodDonation | null>(null);
+  const [reservingDonation, setReservingDonation] = useState<FoodDonation | null>(null);
+  const [lockSecondsRemaining, setLockSecondsRemaining] = useState<number>(90);
+  const [confirmLocking, setConfirmLocking] = useState(false);
+  const [receiptDonation, setReceiptDonation] = useState<FoodDonation | null>(null);
+
+  // NGO Confirm Receipt Modal
+  const [confirmReceiptDonation, setConfirmReceiptDonation] = useState<FoodDonation | null>(null);
+  const [receivedKgInput, setReceivedKgInput] = useState<string>('');
+  const [receivingSupervisorInput, setReceivingSupervisorInput] = useState<string>('');
+  const [receiptNotesInput, setReceiptNotesInput] = useState<string>('');
+
+  // Discrepancy Reporting Modal
+  const [discrepancyDonation, setDiscrepancyDonation] = useState<FoodDonation | null>(null);
+  const [issueTypeInput, setIssueTypeInput] = useState<
+    'damaged_food' | 'quantity_mismatch' | 'safety_temp_breach' | 'packaging_breach' | 'facility_closed'
+  >('damaged_food');
+  const [issueDetailsInput, setIssueDetailsInput] = useState<string>('');
+  const [issueWeightInput, setIssueWeightInput] = useState<string>('');
+
+  // Separate NGO Demand Submission Modal ("Request Food")
+  const [showRequestFoodModal, setShowRequestFoodModal] = useState(false);
+  const [requestCategory, setRequestCategory] = useState<FoodCategory>('prepared_meals');
+  const [requestDailyKg, setRequestDailyKg] = useState<string>('');
+  const [requestUrgency, setRequestUrgency] = useState<'normal' | 'medium' | 'high' | ''>('');
+  const [requestNotes, setRequestNotes] = useState('');
+  const [requestFormError, setRequestFormError] = useState<string | null>(null);
+
+  const ngoId = user?.role === 'ngo' && user?.id ? user.id : '';
+  const ngoName = user?.organizationName || user?.fullName || '';
+  const ngoAddress = user?.address || '';
+  const ngoLat = typeof user?.lat === 'number' ? user.lat : undefined;
+  const ngoLng = typeof user?.lng === 'number' ? user.lng : undefined;
+
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(mapInitialTab(initialTab));
+      if (initialTab === 'deliveries') {
+        setClaimsFilter('in_transit');
+      } else if (initialTab === 'reservations') {
+        setClaimsFilter('all');
+      }
+    }
+    setExpandedRouteClaimId(null);
+  }, [initialTab]);
+
+  // Live 90-second temporary hold countdown while confirmation modal is open
+  useEffect(() => {
+    if (!reservingDonation) return;
+    setLockSecondsRemaining(90);
+    const interval = setInterval(() => {
+      setLockSecondsRemaining((prev) => {
+        if (prev <= 1) {
+          clearInterval(interval);
+          if (ngoId) {
+            reservationRepository.releaseLock(reservingDonation.id, ngoId);
+          }
+          setReservingDonation(null);
+          onShowToast('Your temporary hold expired. Select Reserve Food again to continue.', 'warning');
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [reservingDonation?.id]);
+
+  const handleTabSelect = (tab: 'overview' | 'discover' | 'claims' | 'history') => {
+    setActiveTab(tab);
+    setExpandedRouteClaimId(null);
+    if (tab === 'overview') onNavigate('ngo_overview');
+    else if (tab === 'discover') onNavigate('ngo_discover');
+    else if (tab === 'claims') onNavigate('ngo_reservations');
+    else if (tab === 'history') onNavigate('ngo_history');
+  };
 
   const handleClearFilters = () => {
     setCategoryFilter('all');
@@ -72,113 +229,112 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
     setPickupDeadlineHours(24);
   };
 
-  // Reservation Confirmation Modal State
-  const [reservingDonation, setReservingDonation] = useState<FoodDonation | null>(null);
-  const [confirmLocking, setConfirmLocking] = useState(false);
-  const [receiptDonation, setReceiptDonation] = useState<FoodDonation | null>(null);
-  const [inspectDonation, setInspectDonation] = useState<FoodDonation | null>(null);
-
-  // NGO Confirm Receipt Modal State
-  const [confirmReceiptDonation, setConfirmReceiptDonation] = useState<FoodDonation | null>(null);
-  const [receivedKgInput, setReceivedKgInput] = useState<string>('');
-  const [receivingSupervisorInput, setReceivingSupervisorInput] = useState<string>('');
-  const [receiptNotesInput, setReceiptNotesInput] = useState<string>('');
-
-  // Discrepancy Reporting Modal State
-  const [discrepancyDonation, setDiscrepancyDonation] = useState<FoodDonation | null>(null);
-  const [issueTypeInput, setIssueTypeInput] = useState<'damaged_food' | 'quantity_mismatch' | 'safety_temp_breach' | 'packaging_breach' | 'facility_closed'>('damaged_food');
-  const [issueDetailsInput, setIssueDetailsInput] = useState<string>('');
-  const [issueWeightInput, setIssueWeightInput] = useState<string>('');
-
-  const ngoId = user?.role === 'ngo' && user?.id ? user.id : '';
-  const ngoName = user?.organizationName || user?.fullName || '';
-  const ngoAddress = user?.address || '';
-  const ngoLat = typeof user?.lat === 'number' ? user.lat : undefined;
-  const ngoLng = typeof user?.lng === 'number' ? user.lng : undefined;
-
-  React.useEffect(() => {
-    if (initialTab) {
-      setActiveTab(initialTab);
-    }
-  }, [initialTab]);
-
-  const handleTabSelect = (tab: 'overview' | 'discover' | 'reservations' | 'deliveries' | 'history') => {
-    setActiveTab(tab);
-    if (tab === 'overview') onNavigate('ngo_overview');
-    else if (tab === 'discover') onNavigate('ngo_discover');
-    else if (tab === 'reservations') onNavigate('ngo_reservations');
-    else if (tab === 'deliveries') onNavigate('ngo_deliveries');
-    else if (tab === 'history') onNavigate('ngo_history');
-  };
+  const hasActiveFilters =
+    categoryFilter !== 'all' ||
+    dietaryFilter !== 'all' ||
+    maxDistanceKm !== 25 ||
+    minQuantityKg > 0 ||
+    pickupDeadlineHours < 24;
 
   const allDonations = donationService.getAllDonations();
 
-  // Filter available donations with Category, Dietary, Minimum Quantity, Distance, and Pickup Deadline
-  const availableDonations = allDonations.filter((d) => {
-    if (d.status !== 'available') return false;
-    if (categoryFilter !== 'all' && d.foodCategory !== categoryFilter) return false;
-    if (dietaryFilter !== 'all' && !d.dietaryTags.includes(dietaryFilter as any)) return false;
-
-    const effectiveKg = d.quantity.measuredKg || d.quantity.donorEstimatedKg;
-    if (minQuantityKg > 0 && effectiveKg < minQuantityKg) return false;
-
-    if (typeof ngoLat === 'number' && typeof ngoLng === 'number') {
-      const dist = calculateDistanceKm(ngoLat, ngoLng, d.donorLat, d.donorLng);
-      if (dist > maxDistanceKm) return false;
+  const getApproxDistanceKm = (d: FoodDonation): number | null => {
+    if (
+      typeof ngoLat !== 'number' ||
+      typeof ngoLng !== 'number' ||
+      typeof d.donorLat !== 'number' ||
+      typeof d.donorLng !== 'number'
+    ) {
+      return null;
     }
+    return calculateDistanceKm(ngoLat, ngoLng, d.donorLat, d.donorLng);
+  };
 
-    // Pickup deadline filtering (within next X hours)
-    if (pickupDeadlineHours < 24) {
-      const deadlineDate = new Date(d.pickupWindowEnd);
-      const hoursUntilDeadline = (deadlineDate.getTime() - Date.now()) / (1000 * 60 * 60);
-      if (hoursUntilDeadline > pickupDeadlineHours || hoursUntilDeadline < 0) return false;
-    }
+  // Filtered available pool
+  const availableDonations = allDonations
+    .filter((d) => {
+      if (d.status !== 'available') return false;
+      if (categoryFilter !== 'all' && d.foodCategory !== categoryFilter) return false;
+      if (dietaryFilter !== 'all' && !d.dietaryTags.includes(dietaryFilter as any)) return false;
 
+      const effectiveKg = getEffectiveKg(d);
+      if (minQuantityKg > 0 && effectiveKg < minQuantityKg) return false;
+
+      const dist = getApproxDistanceKm(d);
+      if (dist !== null && maxDistanceKm < 1000 && dist > maxDistanceKm) return false;
+
+      if (pickupDeadlineHours < 24) {
+        const deadlineDate = new Date(d.pickupWindowEnd);
+        const hoursUntilDeadline = (deadlineDate.getTime() - Date.now()) / (1000 * 60 * 60);
+        if (hoursUntilDeadline > pickupDeadlineHours || hoursUntilDeadline < 0) return false;
+      }
+
+      return true;
+    })
+    .sort((a, b) => {
+      const distA = getApproxDistanceKm(a);
+      const distB = getApproxDistanceKm(b);
+      if (distA !== null && distB !== null) return distA - distB;
+      return new Date(a.pickupWindowEnd).getTime() - new Date(b.pickupWindowEnd).getTime();
+    });
+
+  // Active claims belonging to this NGO (Reservations + Incoming Deliveries combined cleanly, zero double counting)
+  const myActiveClaims = ngoId
+    ? allDonations
+        .filter((d) => d.reservedByNgoId === ngoId && CLAIMED_ACTIVE_STATUSES.includes(d.status))
+        .sort((a, b) => getClaimAttentionPriority(a.status) - getClaimAttentionPriority(b.status))
+    : [];
+
+  const awaitingVolunteerClaims = myActiveClaims.filter((d) => d.status === 'reserved');
+  const inTransitClaims = myActiveClaims.filter((d) => IN_TRANSIT_STAGE_STATUSES.includes(d.status));
+  const readyToReceiveClaims = myActiveClaims.filter((d) => READY_TO_RECEIVE_STATUSES.includes(d.status));
+  const incomingDeliveries = myActiveClaims.filter((d) => INCOMING_DELIVERY_STATUSES.includes(d.status));
+
+  const filteredClaims = myActiveClaims.filter((d) => {
+    if (claimsFilter === 'awaiting_volunteer') return d.status === 'reserved';
+    if (claimsFilter === 'in_transit') return IN_TRANSIT_STAGE_STATUSES.includes(d.status);
+    if (claimsFilter === 'ready') return READY_TO_RECEIVE_STATUSES.includes(d.status);
     return true;
   });
 
-  // 1. My Reserved Donations (claimed by NGO, awaiting volunteer courier pickup)
-  const myReservations = ngoId
-    ? allDonations.filter((d) => d.reservedByNgoId === ngoId && d.status === 'reserved')
-    : [];
-
-  // 2. My Active Deliveries (courier assigned, en route, or arrived at NGO facility)
-  const myDeliveries = ngoId
-    ? allDonations.filter(
-        (d) =>
-          d.reservedByNgoId === ngoId &&
-          ['assigned', 'arrived_at_donor', 'picked_up', 'in_transit', 'awaiting_ngo_confirmation'].includes(d.status)
-      )
-    : [];
-
-  // 3. Completed donation history
+  // Completed received donations
   const completedHistory = ngoId
     ? allDonations.filter((d) => d.reservedByNgoId === ngoId && d.status === 'delivered')
     : [];
 
-  // Totals
-  const totalDeliveredMeals = completedHistory.reduce((acc, d) => {
-    return acc + (d.impactReceipt?.mealsProvided || d.quantity.servingsEstimate || Math.round((d.quantity.deliveredKg || d.quantity.donorEstimatedKg) / 0.35));
-  }, 0);
-  const totalDeliveredKg = completedHistory.reduce((acc, d) => {
-    return acc + (d.quantity.deliveredKg || d.quantity.pickupConfirmedKg || d.quantity.measuredKg || d.quantity.donorEstimatedKg);
-  }, 0);
+  // Metrics & demo distinction
+  const totalFoodReceivedKg = completedHistory.reduce((acc, d) => acc + getEffectiveKg(d), 0);
+  const demoFoodReceivedKg = completedHistory
+    .filter((d) => d.origin === 'curated_demo')
+    .reduce((acc, d) => acc + getEffectiveKg(d), 0);
+  const actualFoodReceivedKg = completedHistory
+    .filter((d) => d.origin === 'user_created')
+    .reduce((acc, d) => acc + getEffectiveKg(d), 0);
+  const hasDemoRecords =
+    Boolean(user?.isDemoUser) ||
+    [...myActiveClaims, ...completedHistory].some((d) => d.origin === 'curated_demo');
 
-  const selectedDonation = allDonations.find((d) => d.id === selectedDonationId);
-
-  // Handle clicking "Reserve" -> Step 1: Acquire lease lock
+  // Step 1: Acquire temporary hold before confirming reservation
   const handleInitiateReservation = (donation: FoodDonation) => {
     const lockResult = donationService.acquireReservationLock(donation.id, ngoId, user?.role || 'ngo', 90);
     if (!lockResult.success) {
-      onShowToast(lockResult.error || 'Donation is no longer available.', 'error');
+      onShowToast(lockResult.error || 'Food listing is no longer available.', 'error');
       return;
     }
 
+    setInspectDonation(null);
     setReservingDonation(donation);
-    onShowToast('90-second atomic reservation lock acquired. Please confirm intake details.', 'info');
   };
 
-  // Step 2: Confirm atomic reservation
+  // Release temporary reservation lock if user cancels confirmation dialog
+  const handleCancelReservationDialog = () => {
+    if (reservingDonation && ngoId) {
+      reservationRepository.releaseLock(reservingDonation.id, ngoId);
+    }
+    setReservingDonation(null);
+  };
+
+  // Step 2: Confirm reservation
   const handleConfirmReservationSubmit = () => {
     if (!reservingDonation) return;
 
@@ -196,38 +352,46 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
     setReservingDonation(null);
 
     if (result.success && result.donation) {
-      onShowToast(`Reservation confirmed for "${result.donation.foodName}". Volunteer courier requested.`, 'success');
-      handleTabSelect('reservations');
+      onShowToast(
+        `Reservation confirmed for "${result.donation.foodName}". Volunteer pickup requested.`,
+        'success'
+      );
+      setClaimsFilter('awaiting_volunteer');
+      handleTabSelect('claims');
     } else {
       onShowToast(result.error || 'Could not complete reservation.', 'error');
     }
   };
 
-  // Step 3: Release reservation back to pool
+  // Step 3: Release active reservation (only when status === 'reserved')
   const handleReleaseReservation = (donationId: string) => {
     const res = donationService.releaseReservation(donationId, ngoId, ngoName, 'Released by NGO');
     if (res.success) {
-      onShowToast('Reservation released. The food is now available for other community organizations.', 'info');
+      onShowToast('Reservation released. The food is available for other organizations.', 'info');
     } else {
-      onShowToast(res.error || 'Failed to release reservation.', 'error');
+      onShowToast(res.error || 'Unable to release reservation.', 'error');
     }
   };
 
-  // Step 4: Open Receipt Confirmation Dialog
+  // Step 4: Confirm receipt
   const handleOpenConfirmReceipt = (donation: FoodDonation) => {
     setConfirmReceiptDonation(donation);
-    const expectedKg = donation.quantity.pickupConfirmedKg || donation.quantity.measuredKg || donation.quantity.donorEstimatedKg;
+    const expectedKg =
+      donation.quantity.pickupConfirmedKg ||
+      donation.quantity.measuredKg ||
+      donation.quantity.donorEstimatedKg;
     setReceivedKgInput(String(expectedKg));
+    setReceivingSupervisorInput(user?.fullName || '');
+    setReceiptNotesInput('');
   };
 
-  // Step 5: Submit Receipt Confirmation
   const handleSubmitConfirmReceipt = (e: React.FormEvent) => {
     e.preventDefault();
     if (!confirmReceiptDonation) return;
 
     const receivedKg = Number(receivedKgInput);
     if (isNaN(receivedKg) || receivedKg <= 0) {
-      onShowToast('Please enter a valid received quantity in kilograms.', 'error');
+      onShowToast('Enter a valid received quantity in kilograms.', 'error');
       return;
     }
 
@@ -241,7 +405,7 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
 
     if (res.success && res.donation) {
       onShowToast(
-        `Verified Impact Receipt issued for "${res.donation.foodName}". ${Math.round(receivedKg / 0.35)} meals served to community.`,
+        `Receipt confirmed for "${res.donation.foodName}". ${Math.round(receivedKg / 0.35)} estimated meals logged.`,
         'success'
       );
       if (res.donation.impactReceipt) {
@@ -262,7 +426,7 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
       discrepancyDonation.id,
       ngoId,
       'ngo',
-      receivingSupervisorInput || ngoName,
+      receivingSupervisorInput || user?.fullName || ngoName,
       {
         issueType: issueTypeInput,
         details: issueDetailsInput,
@@ -273,28 +437,75 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
     setDiscrepancyDonation(null);
 
     if (res.success) {
-      onShowToast('Discrepancy report logged in permanent audit ledger. Quality flagged.', 'warning');
+      onShowToast('Issue report recorded in the audit log.', 'warning');
     } else {
-      onShowToast(res.error || 'Failed to file report.', 'error');
+      onShowToast(res.error || 'Failed to submit report.', 'error');
     }
+  };
+
+  // Separate Food Demand Request Submission (using existing NgoDemandRequest model)
+  const handleOpenRequestFoodModal = () => {
+    setRequestCategory('prepared_meals');
+    setRequestDailyKg('');
+    setRequestUrgency('');
+    setRequestNotes('');
+    setRequestFormError(null);
+    setShowRequestFoodModal(true);
+  };
+
+  const handleCreateDemandRequest = (e: React.FormEvent) => {
+    e.preventDefault();
+    const qtyNum = Number(requestDailyKg);
+    if (!requestDailyKg.trim() || isNaN(qtyNum) || qtyNum <= 0) {
+      setRequestFormError('Enter a daily food quantity greater than 0 kg.');
+      return;
+    }
+    if (!requestUrgency) {
+      setRequestFormError('Select an urgency level for this request.');
+      return;
+    }
+
+    const newDemand: NgoDemandRequest = {
+      id: `dem_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
+      ngoId: ngoId || 'ngo_community_general',
+      ngoName: ngoName || 'Community Shelter',
+      category: requestCategory,
+      requestedDailyKg: qtyNum,
+      servingsTarget: Math.round(qtyNum / 0.35),
+      requiredByDate: new Date().toISOString(),
+      urgency: requestUrgency,
+      status: 'active',
+      fulfilledKg: 0,
+      notes: requestNotes.trim() || 'Daily meal service requirement',
+      createdAt: new Date().toISOString(),
+    };
+
+    demandRepository.create(newDemand);
+    setShowRequestFoodModal(false);
+    setRequestDailyKg('');
+    setRequestUrgency('');
+    setRequestNotes('');
+    setRequestFormError(null);
+    onShowToast('Food request posted to Supply & Demand.', 'success');
   };
 
   if (!user || user.role !== 'ngo') {
     return (
       <div className="max-w-md mx-auto my-16 px-4">
-        <div className="bg-white rounded-xl border border-[#E2DFD2] p-8 text-center space-y-4 shadow-xs">
+        <div className="bg-white rounded-xl border border-[#E2DFD2] p-8 text-center space-y-4">
           <div className="w-12 h-12 rounded-full bg-[#E8EDE2] text-[#183D2B] flex items-center justify-center mx-auto">
-            <AlertCircle className="w-6 h-6 text-[#183D2B]" />
+            <AlertCircle className="w-6 h-6 text-[#183D2B]" aria-hidden="true" />
           </div>
           <h2 className="font-editorial text-2xl font-bold text-[#183D2B]">Sign In Required</h2>
-          <p className="text-xs text-[#50544C] leading-relaxed">
-            Please sign in with a registered NGO / community kitchen account or select the <strong>NGO Demo Persona</strong> from the top banner to access the NGO Portal.
+          <p className="text-sm text-[#50544C] leading-relaxed">
+            Please sign in with an NGO account to open the NGO Portal.
           </p>
           <button
+            type="button"
             onClick={() => onNavigate('landing')}
-            className="w-full py-2.5 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded shadow-xs cursor-pointer"
+            className="w-full min-h-[44px] py-2.5 text-sm font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded-lg cursor-pointer"
           >
-            Return to Public Home
+            Return to Home
           </button>
         </div>
       </div>
@@ -302,359 +513,406 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
   }
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
-      {/* Editorial Header with Facility Details & Portal Tabs */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#E2DFD2] pb-6">
-        <div>
-          <span className="text-xs font-semibold tracking-wider uppercase text-[#647C50]">
-            Community Kitchen & Food Bank Operations
-          </span>
-          <h1 className="font-editorial text-3xl sm:text-4xl font-bold text-[#183D2B] mt-1">
-            {ngoName}
-          </h1>
-          <p className="text-sm text-[#50544C] mt-1">
-            Facility intake address: <span className="font-medium text-[#252923]">{ngoAddress}</span>
-            {user?.verified === false && (
-              <span className="ml-2 inline-flex items-center gap-1 text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
-                <AlertCircle className="w-3 h-3 text-amber-700" />
-                NGO Accreditation Pending
-              </span>
-            )}
-          </p>
-        </div>
-
-        {/* View Switcher Tabs & Intelligence Shortcut */}
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 self-start md:self-auto w-full md:w-auto">
-          <button
-            onClick={() => onNavigate('intelligence')}
-            className="flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#183D2B] bg-white border border-[#E2DFD2] hover:border-[#647C50] rounded transition-colors shadow-2xs cursor-pointer min-h-[38px] whitespace-nowrap"
-          >
-            <BarChart3 className="w-3.5 h-3.5 text-[#C77A54]" />
-            <span>Supply vs Demand</span>
-          </button>
-
-          <div className="flex items-center gap-1 bg-[#E8EDE2] p-1 rounded overflow-x-auto no-scrollbar w-full sm:w-auto">
-            <button
-              onClick={() => handleTabSelect('overview')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap min-h-[36px] ${
-                activeTab === 'overview' ? 'bg-white text-[#183D2B] shadow-2xs' : 'text-[#50544C] hover:text-[#252923]'
-              }`}
-            >
-              Overview
-            </button>
-            <button
-              onClick={() => handleTabSelect('discover')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap min-h-[36px] ${
-                activeTab === 'discover' ? 'bg-white text-[#183D2B] shadow-2xs' : 'text-[#50544C] hover:text-[#252923]'
-              }`}
-            >
-              Discover Food ({availableDonations.length})
-            </button>
-            <button
-              onClick={() => handleTabSelect('reservations')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap min-h-[36px] ${
-                activeTab === 'reservations' ? 'bg-white text-[#183D2B] shadow-2xs' : 'text-[#50544C] hover:text-[#252923]'
-              }`}
-            >
-              Reservations ({myReservations.length})
-            </button>
-            <button
-              onClick={() => handleTabSelect('deliveries')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap min-h-[36px] ${
-                activeTab === 'deliveries' ? 'bg-white text-[#183D2B] shadow-2xs' : 'text-[#50544C] hover:text-[#252923]'
-              }`}
-            >
-              Deliveries ({myDeliveries.length})
-            </button>
-            <button
-              onClick={() => handleTabSelect('history')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap min-h-[36px] ${
-                activeTab === 'history' ? 'bg-white text-[#183D2B] shadow-2xs' : 'text-[#50544C] hover:text-[#252923]'
-              }`}
-            >
-              History ({completedHistory.length})
-            </button>
-          </div>
-        </div>
-      </div>
-
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
       {/* ============================================================
-          PAGE 1: OVERVIEW TAB
+          PAGE 1: NGO OVERVIEW
           ============================================================ */}
       {activeTab === 'overview' && (
-        <div className="space-y-8 tab-pane-transition">
-          {/* KPI Summary Strip */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-            <div className="bg-white p-4 sm:p-5 rounded-lg border border-[#E2DFD2] shadow-xs">
-              <p className="text-xs text-[#647C50]">Active Reservations</p>
-              <p className="font-editorial text-2xl sm:text-3xl font-bold text-[#183D2B] tabular-nums mt-1">{myReservations.length}</p>
-              <p className="text-[11px] text-[#50544C] mt-1">Claimed lots awaiting courier pickup</p>
-            </div>
-
-            <div className="bg-white p-4 sm:p-5 rounded-lg border border-[#E2DFD2] shadow-xs">
-              <p className="text-xs text-[#647C50]">In-Flight Deliveries</p>
-              <p className="font-editorial text-2xl sm:text-3xl font-bold text-[#C77A54] tabular-nums mt-1">{myDeliveries.length}</p>
-              <p className="text-[11px] text-[#50544C] mt-1">Couriers en route or arrived</p>
-            </div>
-
-            <div className="bg-white p-4 sm:p-5 rounded-lg border border-[#E2DFD2] shadow-xs">
-              <p className="text-xs text-[#647C50]">Community Meals Served</p>
-              <p className="font-editorial text-2xl sm:text-3xl font-bold text-[#183D2B] tabular-nums mt-1">
-                ~{totalDeliveredMeals}
+        <div className="space-y-6 tab-pane-transition">
+          {/* Header: Simple Welcome + Org Name + Single Primary Discover Food CTA */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-[#E2DFD2]">
+            <div className="space-y-1">
+              <h1 className="font-editorial text-2xl sm:text-3xl font-bold text-[#183D2B]">
+                Welcome, {user.fullName || ngoName}
+              </h1>
+              <p className="text-sm text-[#50544C]">
+                <span className="font-medium text-[#252923]">{ngoName}</span>
+                {ngoAddress ? ` · ${ngoAddress}` : ''}
               </p>
-              <p className="text-[11px] text-[#50544C] mt-1">Across {completedHistory.length} verified handovers</p>
             </div>
 
-            <div className="bg-white p-4 sm:p-5 rounded-lg border border-[#E2DFD2] shadow-xs">
-              <p className="text-xs text-[#647C50]">Total Surplus Received</p>
-              <p className="font-editorial text-2xl sm:text-3xl font-bold text-[#183D2B] tabular-nums mt-1">
-                {Math.round(totalDeliveredKg)} <span className="text-sm font-sans font-normal text-[#50544C]">kg</span>
-              </p>
-              <p className="text-[11px] text-[#50544C] mt-1">Diverted to dining center</p>
-            </div>
+            <button
+              type="button"
+              onClick={() => handleTabSelect('discover')}
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-[#F7F6F0] bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded-lg min-h-[44px] shrink-0 cursor-pointer"
+            >
+              <Compass className="w-4 h-4" aria-hidden="true" />
+              <span>Discover Food</span>
+            </button>
           </div>
 
-          {/* 2-Column Overview Content */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            {/* Left: Urgent Surplus & Active Deliveries Snapshot (7 cols) */}
-            <div className="lg:col-span-7 space-y-6">
-              {/* Active Deliveries Quick Tracker */}
-              {myDeliveries.length > 0 && (
-                <div className="bg-white p-5 rounded-lg border-2 border-[#183D2B] shadow-xs space-y-4">
-                  <div className="flex items-center justify-between border-b border-[#E2DFD2] pb-3">
-                    <div className="flex items-center gap-2">
-                      <Truck className="w-5 h-5 text-[#C77A54]" />
-                      <h2 className="font-editorial text-lg font-bold text-[#183D2B]">
-                        Couriers En Route ({myDeliveries.length})
-                      </h2>
-                    </div>
-                    <button
-                      onClick={() => handleTabSelect('deliveries')}
-                      className="text-xs font-semibold text-[#183D2B] hover:underline"
-                    >
-                      Track All Deliveries →
-                    </button>
-                  </div>
+          {/* 3 Compact Statistics (No Double Counting) */}
+          <section aria-label="NGO summary statistics" className="space-y-2.5">
+            <div className="bg-white border border-[#E2DFD2] rounded-xl grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[#E2DFD2]">
+              <div className="p-5 space-y-1">
+                <p className="text-xs font-medium text-[#647C50]">Active Claims</p>
+                <p className="font-editorial text-3xl font-bold text-[#183D2B] tabular-nums">
+                  <CountUp end={myActiveClaims.length} />
+                </p>
+                <p className="text-xs text-[#50544C]">
+                  {awaitingVolunteerClaims.length} awaiting volunteer pickup
+                </p>
+              </div>
 
-                  <div className="space-y-3">
-                    {myDeliveries.slice(0, 2).map((del) => (
-                      <div key={del.id} className="p-3 bg-[#F7F6F0] rounded border border-[#E2DFD2] space-y-2 text-xs">
-                        <div className="flex justify-between items-start">
-                          <div>
-                            <p className="font-bold text-sm text-[#183D2B]">{del.foodName}</p>
-                            <p className="text-[#50544C]">From {del.donorName} · Courier: {del.assignedVolunteerName || 'Active courier'}</p>
-                          </div>
-                          <StatusBadge status={del.status} />
+              <div className="p-5 space-y-1">
+                <p className="text-xs font-medium text-[#647C50]">Incoming Deliveries</p>
+                <p className="font-editorial text-3xl font-bold text-[#C77A54] tabular-nums">
+                  <CountUp end={incomingDeliveries.length} />
+                </p>
+                <p className="text-xs text-[#50544C]">
+                  {readyToReceiveClaims.length > 0
+                    ? `${readyToReceiveClaims.length} ready for receipt confirmation`
+                    : 'Assigned or on the way'}
+                </p>
+              </div>
+
+              <div className="p-5 space-y-1">
+                <p className="text-xs font-medium text-[#647C50]">Food Received</p>
+                <p className="font-editorial text-3xl font-bold text-[#183D2B] tabular-nums">
+                  <CountUp end={Math.round(totalFoodReceivedKg)} />{' '}
+                  <span className="text-base font-sans font-normal text-[#50544C]">kg</span>
+                </p>
+                <p className="text-xs text-[#50544C]">
+                  Across {completedHistory.length} completed {completedHistory.length === 1 ? 'delivery' : 'deliveries'}
+                </p>
+              </div>
+            </div>
+
+            {hasDemoRecords ? (
+              <div className="flex flex-wrap items-center gap-2 text-xs text-[#50544C]">
+                <span className="inline-block px-2 py-0.5 rounded bg-[#E8EDE2] text-[#183D2B] font-semibold text-[11px]">
+                  Demo Data
+                </span>
+                <span>
+                  Includes {Math.round(demoFoodReceivedKg)} kg from sample pilot records and{' '}
+                  {Math.round(actualFoodReceivedKg)} kg from live session records.
+                </span>
+              </div>
+            ) : (
+              <p className="text-xs text-[#50544C]">
+                Showing your account&apos;s claims and deliveries.
+              </p>
+            )}
+          </section>
+
+          {/* Active Claims Requiring Attention (Prioritising Ready to Receive) */}
+          <section className="bg-white border border-[#E2DFD2] rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#E2DFD2] flex items-center justify-between gap-4">
+              <h2 className="font-editorial text-lg font-bold text-[#183D2B]">
+                Active Claims Requiring Attention
+              </h2>
+              <button
+                type="button"
+                onClick={() => handleTabSelect('claims')}
+                className="text-xs font-semibold text-[#183D2B] hover:underline inline-flex items-center gap-1 cursor-pointer"
+              >
+                <span>View all ({myActiveClaims.length})</span>
+                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+
+            {myActiveClaims.length === 0 ? (
+              <p className="p-5 text-center text-sm text-[#50544C]">
+                No active claims right now.
+              </p>
+            ) : (
+              <div className="divide-y divide-[#E2DFD2]">
+                {myActiveClaims.slice(0, 4).map((claim) => {
+                  const effectiveKg = getEffectiveKg(claim);
+                  const canConfirmReceipt = READY_TO_RECEIVE_STATUSES.includes(claim.status);
+                  const warningLabel = getSafetyWarningLabel(claim);
+
+                  return (
+                    <div
+                      key={claim.id}
+                      className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-sm font-semibold text-[#183D2B]">{claim.foodName}</p>
+                          {claim.origin === 'curated_demo' && (
+                            <span className="text-[10px] font-medium bg-[#F7F6F0] text-[#50544C] border border-[#E2DFD2] px-1.5 py-0.5 rounded">
+                              Demo
+                            </span>
+                          )}
                         </div>
-                        {del.status === 'awaiting_ngo_confirmation' && (
-                          <div className="pt-2 flex justify-end">
-                            <button
-                              onClick={() => handleOpenConfirmReceipt(del)}
-                              className="px-3 py-1.5 text-xs font-semibold text-white bg-emerald-800 hover:bg-emerald-900 rounded flex items-center gap-1"
-                            >
-                              <Check className="w-3.5 h-3.5" />
-                              <span>Sign Off Intake</span>
-                            </button>
-                          </div>
+                        <p className="text-xs text-[#50544C]">
+                          <span className="font-mono font-semibold text-[#252923]">{effectiveKg} kg</span>
+                          {` · From ${claim.donorName}`}
+                          {hasAssignedVolunteer(claim)
+                            ? ` · Volunteer: ${claim.assignedVolunteerName}`
+                            : ' · Awaiting Volunteer'}
+                        </p>
+                        {warningLabel && (
+                          <p className="text-xs text-[#C77A54] flex items-center gap-1.5">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span>{warningLabel}</span>
+                          </p>
                         )}
                       </div>
-                    ))}
-                  </div>
-                </div>
-              )}
 
-              {/* Available Surplus Lots Ready for Claim */}
-              <div className="bg-white p-5 rounded-lg border border-[#E2DFD2] shadow-xs space-y-4">
-                <div className="flex items-center justify-between border-b border-[#E2DFD2] pb-3">
-                  <div className="flex items-center gap-2">
-                    <Inbox className="w-4 h-4 text-[#647C50]" />
-                    <h2 className="font-editorial text-lg font-bold text-[#183D2B]">
-                      Surplus Open for Reservation Nearby
-                    </h2>
-                  </div>
-                  <button
-                    onClick={() => handleTabSelect('discover')}
-                    className="text-xs font-semibold text-[#183D2B] hover:underline"
-                  >
-                    View All Lots ({availableDonations.length}) →
-                  </button>
-                </div>
-
-                {availableDonations.length === 0 ? (
-                  <p className="text-xs text-[#737373] py-4 text-center">No unreserved surplus lots matching your radius right now.</p>
-                ) : (
-                  <div className="space-y-3">
-                    {availableDonations.slice(0, 3).map((lot) => {
-                      const dist =
-                        typeof ngoLat === 'number' && typeof ngoLng === 'number'
-                          ? calculateDistanceKm(ngoLat, ngoLng, lot.donorLat, lot.donorLng)
-                          : null;
-                      return (
-                        <div key={lot.id} className="p-3.5 rounded border border-[#E2DFD2] bg-[#FBF9F5] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-                          <div>
-                            <p className="font-semibold text-sm text-[#183D2B]">{lot.foodName}</p>
-                            <p className="text-[11px] text-[#50544C]">
-                              {lot.quantity.measuredKg || lot.quantity.donorEstimatedKg} kg{dist !== null ? ` · ${dist.toFixed(1)} km away` : ''} ({lot.donorName})
-                            </p>
-                          </div>
-
+                      <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                        <StatusBadge status={claim.status} />
+                        {canConfirmReceipt ? (
                           <button
-                            onClick={() => handleInitiateReservation(lot)}
-                            className="px-3 py-1.5 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] rounded self-start sm:self-auto cursor-pointer"
+                            type="button"
+                            onClick={() => handleOpenConfirmReceipt(claim)}
+                            className="min-h-[38px] px-3.5 py-1.5 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
                           >
-                            Reserve Food Lot
+                            <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Confirm Food Received</span>
                           </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Right: Dining Center Profile & Recent Handover History (5 cols) */}
-            <div className="lg:col-span-5 space-y-4">
-              <div className="bg-white p-5 rounded-lg border border-[#E2DFD2] shadow-xs space-y-3">
-                <div className="flex items-center gap-2 border-b border-[#E2DFD2] pb-3">
-                  <PackageCheck className="w-4 h-4 text-[#183D2B]" />
-                  <h3 className="font-editorial text-lg font-bold text-[#183D2B]">Kitchen Facility Profile</h3>
-                </div>
-
-                <div className="text-xs space-y-2">
-                  <div className="p-3 bg-[#F7F6F0] rounded border border-[#E2DFD2] space-y-1">
-                    <p className="text-[#647C50]">Shelter / Dining Hall</p>
-                    <p className="font-bold text-[#183D2B] text-sm">{ngoName}</p>
-                    <p className="text-[#50544C]">{ngoAddress}</p>
-                  </div>
-                  <p className="text-[11px] text-[#50544C]">
-                    Accredited distribution center receiving verified surplus for community meal distribution in western Mumbai.
-                  </p>
-                </div>
-              </div>
-
-              {/* Recent Completed Receipts */}
-              <div className="bg-white p-5 rounded-lg border border-[#E2DFD2] shadow-xs space-y-3">
-                <div className="flex items-center justify-between border-b border-[#E2DFD2] pb-3">
-                  <h3 className="font-editorial text-lg font-bold text-[#183D2B]">Recent Intakes</h3>
-                  <button
-                    onClick={() => handleTabSelect('history')}
-                    className="text-xs font-semibold text-[#183D2B] hover:underline"
-                  >
-                    View All ({completedHistory.length})
-                  </button>
-                </div>
-
-                {completedHistory.length === 0 ? (
-                  <p className="text-xs text-[#737373] py-4 text-center">No delivered handovers on record yet.</p>
-                ) : (
-                  <div className="space-y-2.5 text-xs">
-                    {completedHistory.slice(0, 3).map((item) => (
-                      <div key={item.id} className="p-2.5 bg-[#FBF9F5] rounded border border-[#E2DFD2] flex justify-between items-center">
-                        <div>
-                          <p className="font-semibold text-[#183D2B]">{item.foodName}</p>
-                          <p className="text-[10px] text-[#50544C]">{new Date(item.updatedAt || item.createdAt).toLocaleDateString()}</p>
-                        </div>
-                        <span className="font-bold font-mono text-emerald-800">
-                          {item.quantity.deliveredKg || item.quantity.donorEstimatedKg} kg
-                        </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setInspectDonation(claim)}
+                            className="min-h-[38px] px-3 py-1.5 text-xs font-semibold text-[#183D2B] bg-[#E8EDE2] hover:bg-[#dce3d4] rounded-lg cursor-pointer"
+                          >
+                            View Details
+                          </button>
+                        )}
                       </div>
-                    ))}
-                  </div>
-                )}
+                    </div>
+                  );
+                })}
               </div>
+            )}
+          </section>
+
+          {/* Nearby Available Donations (Max 3) */}
+          <section className="bg-white border border-[#E2DFD2] rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#E2DFD2] flex items-center justify-between gap-4">
+              <h2 className="font-editorial text-lg font-bold text-[#183D2B]">
+                Nearby Available Donations
+              </h2>
+              <button
+                type="button"
+                onClick={() => handleTabSelect('discover')}
+                className="text-xs font-semibold text-[#183D2B] hover:underline inline-flex items-center gap-1 cursor-pointer"
+              >
+                <span>View all ({availableDonations.length})</span>
+                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
             </div>
-          </div>
+
+            {availableDonations.length === 0 ? (
+              <p className="p-5 text-center text-sm text-[#50544C]">
+                No available donations within {maxDistanceKm} km right now.
+              </p>
+            ) : (
+              <div className="divide-y divide-[#E2DFD2]">
+                {availableDonations.slice(0, 3).map((lot) => {
+                  const effectiveKg = getEffectiveKg(lot);
+                  const approxDist = getApproxDistanceKm(lot);
+                  return (
+                    <div
+                      key={lot.id}
+                      className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="space-y-0.5 min-w-0">
+                        <p className="text-sm font-semibold text-[#183D2B]">{lot.foodName}</p>
+                        <p className="text-xs text-[#50544C]">
+                          <span className="font-mono font-semibold text-[#252923]">{effectiveKg} kg</span>
+                          {` · ${lot.donorName}`}
+                          {approxDist !== null ? ` · ~${approxDist.toFixed(1)} km est.` : ''}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setInspectDonation(lot)}
+                          className="min-h-[38px] px-3 py-1.5 text-xs font-semibold text-[#183D2B] bg-[#F7F6F0] border border-[#E2DFD2] hover:bg-[#E8EDE2] rounded-lg cursor-pointer"
+                        >
+                          View Details
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleInitiateReservation(lot)}
+                          className="min-h-[38px] px-3.5 py-1.5 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] rounded-lg cursor-pointer"
+                        >
+                          Reserve Food
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
         </div>
       )}
 
       {/* ============================================================
-          PAGE 2: DISCOVER FOOD TAB (AVAILABLE POOL + MAP)
+          PAGE 2: DISCOVER FOOD (LIST + MAP)
           ============================================================ */}
       {activeTab === 'discover' && (
-        <div className="space-y-4 tab-pane-transition">
-          {/* Filter Bar */}
-          <div className="bg-white p-4 rounded-lg border border-[#E2DFD2] shadow-xs flex flex-wrap items-center justify-between gap-4 text-xs">
-            <div className="flex flex-wrap items-center gap-3">
-              <span className="font-semibold text-[#183D2B] flex items-center gap-1.5">
-                <Filter className="w-3.5 h-3.5 text-[#647C50]" />
-                Filters:
-              </span>
-
-              {/* Food Category Filter */}
-              <select
-                value={categoryFilter}
-                onChange={(e) => setCategoryFilter(e.target.value)}
-                className="px-3 py-1.5 bg-[#F7F6F0] border border-[#E2DFD2] rounded text-[#252923]"
-              >
-                <option value="all">All Food Categories</option>
-                <option value="prepared_meals">Cooked Prepared Meals</option>
-                <option value="bakery_grains">Bakery & Grains</option>
-                <option value="fresh_produce">Fresh Produce</option>
-                <option value="dairy_chilled">Dairy & Chilled</option>
-              </select>
-
-              {/* Dietary Filter */}
-              <select
-                value={dietaryFilter}
-                onChange={(e) => setDietaryFilter(e.target.value)}
-                className="px-3 py-1.5 bg-[#F7F6F0] border border-[#E2DFD2] rounded text-[#252923]"
-              >
-                <option value="all">All Dietary Requirements</option>
-                <option value="vegetarian">Vegetarian</option>
-                <option value="vegan">Vegan</option>
-                <option value="halal">Halal</option>
-                <option value="nut_free">Nut Free</option>
-              </select>
-
-              {/* Min Quantity Filter */}
-              <select
-                value={minQuantityKg}
-                onChange={(e) => setMinQuantityKg(Number(e.target.value))}
-                className="px-3 py-1.5 bg-[#F7F6F0] border border-[#E2DFD2] rounded text-[#252923]"
-              >
-                <option value={0}>Any Quantity (≥ 0 kg)</option>
-                <option value={15}>Min 15 kg (~40+ meals)</option>
-                <option value={25}>Min 25 kg (~70+ meals)</option>
-                <option value={50}>Min 50 kg (~140+ meals)</option>
-              </select>
-
-              {/* Distance Radius Filter */}
-              <select
-                value={maxDistanceKm}
-                onChange={(e) => setMaxDistanceKm(Number(e.target.value))}
-                className="px-3 py-1.5 bg-[#F7F6F0] border border-[#E2DFD2] rounded text-[#252923]"
-              >
-                <option value={5}>Within 5 km</option>
-                <option value={10}>Within 10 km</option>
-                <option value={25}>Within 25 km</option>
-                <option value={50}>Within 50 km</option>
-              </select>
-
-              {/* Pickup Deadline Filter */}
-              <select
-                value={pickupDeadlineHours}
-                onChange={(e) => setPickupDeadlineHours(Number(e.target.value))}
-                className="px-3 py-1.5 bg-[#F7F6F0] border border-[#E2DFD2] rounded text-[#252923]"
-              >
-                <option value={24}>Any Pickup Deadline</option>
-                <option value={2}>Urgent: Within 2 hours</option>
-                <option value={4}>Within 4 hours</option>
-                <option value={8}>Within 8 hours</option>
-              </select>
+        <div className="space-y-5 tab-pane-transition">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-[#E2DFD2]">
+            <div>
+              <h1 className="font-editorial text-2xl sm:text-3xl font-bold text-[#183D2B]">
+                Discover Food
+              </h1>
+              <p className="text-sm text-[#50544C] mt-0.5">
+                Browse available surplus from local donors and reserve batches for your kitchen.
+              </p>
             </div>
 
-            <p className="text-[#50544C]">
-              Showing <strong className="text-[#183D2B] font-mono tabular-nums">{availableDonations.length}</strong> verified surplus lots
-            </p>
+            <button
+              type="button"
+              onClick={handleOpenRequestFoodModal}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold text-[#183D2B] bg-white border border-[#E2DFD2] hover:bg-[#E8EDE2] transition-colors rounded-lg min-h-[44px] shrink-0 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              <span>Request Food</span>
+            </button>
           </div>
 
-          {/* Mobile View Switcher (List vs Map) */}
-          <div className="flex lg:hidden items-center justify-center p-1 bg-[#E8EDE2] rounded mb-4 w-full">
+          {/* Primary Filters + Accessible More Filters Toggle */}
+          <div className="bg-white p-4 rounded-xl border border-[#E2DFD2] space-y-3 text-xs">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="font-semibold text-[#183D2B] inline-flex items-center gap-1.5">
+                  <Filter className="w-3.5 h-3.5 text-[#647C50]" aria-hidden="true" />
+                  <span>Filter:</span>
+                </span>
+
+                {/* 1. Food Category */}
+                <select
+                  aria-label="Food Category"
+                  value={categoryFilter}
+                  onChange={(e) => setCategoryFilter(e.target.value)}
+                  className="min-h-[38px] px-3 py-1.5 bg-[#F7F6F0] border border-[#E2DFD2] rounded-lg text-[#252923] text-base sm:text-xs"
+                >
+                  <option value="all">All Food Categories</option>
+                  <option value="prepared_meals">Prepared Cooked Meals</option>
+                  <option value="bakery_grains">Bakery &amp; Grains</option>
+                  <option value="fresh_produce">Fresh Produce</option>
+                  <option value="dairy_chilled">Dairy &amp; Chilled</option>
+                  <option value="packaged_dry">Packaged Dry Food</option>
+                </select>
+
+                {/* 2. Dietary Requirements */}
+                <select
+                  aria-label="Dietary Requirements"
+                  value={dietaryFilter}
+                  onChange={(e) => setDietaryFilter(e.target.value)}
+                  className="min-h-[38px] px-3 py-1.5 bg-[#F7F6F0] border border-[#E2DFD2] rounded-lg text-[#252923] text-base sm:text-xs"
+                >
+                  <option value="all">All Dietary Requirements</option>
+                  <option value="vegetarian">Vegetarian</option>
+                  <option value="vegan">Vegan</option>
+                  <option value="halal">Halal</option>
+                  <option value="nut_free">Nut Free</option>
+                  <option value="dairy_free">Dairy Free</option>
+                  <option value="gluten_free">Gluten Free</option>
+                </select>
+
+                {/* 3. Distance */}
+                <select
+                  aria-label="Distance"
+                  value={maxDistanceKm}
+                  onChange={(e) => setMaxDistanceKm(Number(e.target.value))}
+                  className="min-h-[38px] px-3 py-1.5 bg-[#F7F6F0] border border-[#E2DFD2] rounded-lg text-[#252923] text-base sm:text-xs"
+                >
+                  <option value={5}>Within 5 km (est.)</option>
+                  <option value={10}>Within 10 km (est.)</option>
+                  <option value={25}>Within 25 km (est.)</option>
+                  <option value={50}>Within 50 km (est.)</option>
+                  <option value={1000}>Any distance</option>
+                </select>
+
+                {/* Accessible More Filters Toggle */}
+                <button
+                  type="button"
+                  onClick={() => setShowMoreFilters((v) => !v)}
+                  aria-expanded={showMoreFilters}
+                  aria-controls="discover-more-filters"
+                  className="min-h-[38px] px-3 py-1.5 bg-[#F7F6F0] border border-[#E2DFD2] hover:border-[#647C50] rounded-lg text-[#183D2B] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>More Filters</span>
+                  {showMoreFilters ? (
+                    <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between lg:justify-end gap-3">
+                <p className="text-[#50544C]">
+                  <strong className="text-[#183D2B] font-mono tabular-nums">
+                    {availableDonations.length}
+                  </strong>{' '}
+                  {availableDonations.length === 1 ? 'listing available' : 'listings available'}
+                </p>
+
+                <button
+                  type="button"
+                  onClick={handleClearFilters}
+                  disabled={!hasActiveFilters}
+                  className={`min-h-[38px] px-2.5 py-1 text-xs font-semibold inline-flex items-center gap-1 rounded-lg ${
+                    hasActiveFilters
+                      ? 'text-[#C77A54] hover:underline cursor-pointer'
+                      : 'text-[#647C50]/60 cursor-default'
+                  }`}
+                >
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Reset Filters</span>
+                </button>
+              </div>
+            </div>
+
+            {showMoreFilters && (
+              <div
+                id="discover-more-filters"
+                className="pt-3 border-t border-[#E2DFD2] flex flex-wrap items-center gap-3"
+              >
+                <div className="flex items-center gap-2">
+                  <label htmlFor="ngo-min-qty-filter" className="text-[#50544C] font-medium">
+                    Minimum Quantity:
+                  </label>
+                  <select
+                    id="ngo-min-qty-filter"
+                    value={minQuantityKg}
+                    onChange={(e) => setMinQuantityKg(Number(e.target.value))}
+                    className="min-h-[38px] px-3 py-1.5 bg-[#F7F6F0] border border-[#E2DFD2] rounded-lg text-[#252923] text-base sm:text-xs"
+                  >
+                    <option value={0}>Any quantity</option>
+                    <option value={15}>At least 15 kg (~40+ portions)</option>
+                    <option value={25}>At least 25 kg (~70+ portions)</option>
+                    <option value={50}>At least 50 kg (~140+ portions)</option>
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <label htmlFor="ngo-deadline-filter" className="text-[#50544C] font-medium">
+                    Pickup Deadline:
+                  </label>
+                  <select
+                    id="ngo-deadline-filter"
+                    value={pickupDeadlineHours}
+                    onChange={(e) => setPickupDeadlineHours(Number(e.target.value))}
+                    className="min-h-[38px] px-3 py-1.5 bg-[#F7F6F0] border border-[#E2DFD2] rounded-lg text-[#252923] text-base sm:text-xs"
+                  >
+                    <option value={24}>Any pickup deadline</option>
+                    <option value={2}>Within 2 hours (urgent)</option>
+                    <option value={4}>Within 4 hours</option>
+                    <option value={8}>Within 8 hours</option>
+                  </select>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Mobile View Switcher (List View vs Map View) */}
+          <div className="flex lg:hidden items-center justify-center p-1 bg-[#E8EDE2] rounded-lg w-full">
             <button
               type="button"
               onClick={() => setMobileDiscoverView('list')}
-              className={`flex-1 py-2 text-xs font-semibold rounded text-center transition-colors min-h-[38px] ${
-                mobileDiscoverView === 'list' ? 'bg-white text-[#183D2B] shadow-2xs' : 'text-[#50544C]'
+              className={`flex-1 py-2 text-xs font-semibold rounded-md text-center transition-colors min-h-[44px] cursor-pointer ${
+                mobileDiscoverView === 'list' ? 'bg-white text-[#183D2B]' : 'text-[#50544C]'
               }`}
             >
               List View ({availableDonations.length})
@@ -662,117 +920,145 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
             <button
               type="button"
               onClick={() => setMobileDiscoverView('map')}
-              className={`flex-1 py-2 text-xs font-semibold rounded text-center transition-colors min-h-[38px] flex items-center justify-center gap-1.5 ${
-                mobileDiscoverView === 'map' ? 'bg-white text-[#183D2B] shadow-2xs' : 'text-[#50544C]'
+              className={`flex-1 py-2 text-xs font-semibold rounded-md text-center transition-colors min-h-[44px] flex items-center justify-center gap-1.5 cursor-pointer ${
+                mobileDiscoverView === 'map' ? 'bg-white text-[#183D2B]' : 'text-[#50544C]'
               }`}
             >
-              <MapPin className="w-3.5 h-3.5" />
+              <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Map View</span>
             </button>
           </div>
 
-          {/* SPLIT LAYOUT: Listings Left (7 cols), Map Right (5 cols) */}
+          {/* Split List (left) + Map (right) */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            {/* Left Listings Column */}
-            <div className={`lg:col-span-7 space-y-4 ${mobileDiscoverView === 'map' ? 'hidden lg:block' : 'block'}`}>
+            <div
+              className={`lg:col-span-7 space-y-4 ${
+                mobileDiscoverView === 'map' ? 'hidden lg:block' : 'block'
+              }`}
+            >
               {availableDonations.length === 0 ? (
                 <EmptyState
                   variant="ngo-discover"
-                  title="Explore fresh surplus across your community."
-                  description="Commercial kitchens log daily surplus batches. Reset filters or check back around shift changeovers."
+                  compact
+                  title="No matching donations nearby"
+                  description="Adjust your filters or post a food request so local kitchens know what your shelter needs."
                   actionText="Reset Filters"
                   actionIcon={<RotateCcw className="w-3.5 h-3.5" />}
                   onAction={handleClearFilters}
+                  secondaryActionText="Request Food"
+                  onSecondaryAction={handleOpenRequestFoodModal}
                 />
               ) : (
                 availableDonations.map((donation) => {
-                  const effectiveKg = donation.quantity.pickupConfirmedKg || donation.quantity.measuredKg || donation.quantity.donorEstimatedKg;
+                  const effectiveKg = getEffectiveKg(donation);
                   const isSelected = selectedDonationId === donation.id;
+                  const approxDist = getApproxDistanceKm(donation);
+                  const warningLabel = getSafetyWarningLabel(donation);
+                  const deadlineStr = new Date(donation.pickupWindowEnd).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  });
 
                   return (
                     <div
                       key={donation.id}
                       onClick={() => setSelectedDonationId(donation.id)}
-                      className={`bg-white rounded-lg border p-4 sm:p-5 transition-all cursor-pointer shadow-xs ${
-                        isSelected ? 'border-[#183D2B] ring-1 ring-[#183D2B]' : 'border-[#E2DFD2] hover:border-[#647C50]'
+                      className={`bg-white rounded-xl border p-4 sm:p-5 transition-colors cursor-pointer space-y-3.5 ${
+                        isSelected
+                          ? 'border-[#183D2B] ring-1 ring-[#183D2B]'
+                          : 'border-[#E2DFD2] hover:border-[#647C50]'
                       }`}
                     >
-                      <div className="space-y-4">
-                        <div className="flex items-start justify-between gap-3">
-                          <div>
-                            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#647C50]">
-                              {donation.donorName} · {donation.donorType}
-                            </span>
-                            <h3 className="font-editorial text-lg sm:text-xl font-bold text-[#183D2B] mt-0.5">
-                              {donation.foodName}
-                            </h3>
-                            <p className="text-xs text-[#50544C] mt-0.5">{donation.description}</p>
-                          </div>
-
-                          <div className="text-right font-mono tabular-nums shrink-0">
-                            <span className="font-bold text-base sm:text-lg text-[#183D2B]">{effectiveKg} kg</span>
-                            <p className="text-[10px] sm:text-[11px] text-[#50544C] font-sans">
-                              ~{donation.quantity.servingsEstimate} portions
-                            </p>
-                          </div>
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-xs font-medium text-[#647C50]">
+                            {donation.donorName}
+                            {approxDist !== null ? ` · ~${approxDist.toFixed(1)} km straight-line` : ''}
+                          </p>
+                          <h3 className="font-editorial text-lg font-bold text-[#183D2B] mt-0.5">
+                            {donation.foodName}
+                          </h3>
                         </div>
 
-                        {/* Metadata Grid */}
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 bg-[#F7F6F0] p-3 rounded text-xs border border-[#E2DFD2]">
-                          <div>
-                            <span className="text-[#647C50]">Safety Verdict:</span>
-                            <p className="font-medium text-[#183D2B] capitalize">
-                              {donation.safety.assessmentOutcome.replace(/_/g, ' ')}
-                            </p>
-                          </div>
-                          <div>
-                            <span className="text-[#647C50]">Storage Method:</span>
-                            <p className="font-medium text-[#252923] capitalize">
-                              {donation.safety.storageCondition.replace(/_/g, ' ')} ({donation.safety.temperatureCelsius !== undefined ? `${donation.safety.temperatureCelsius}°C` : '--'})
-                            </p>
-                          </div>
-                          <div>
-                            <span className="text-[#647C50]">Pickup Window:</span>
-                            <p className="font-medium text-[#252923] flex items-center gap-1">
-                              <Clock className="w-3 h-3 text-[#C77A54]" />
-                              <span>Until {new Date(donation.pickupWindowEnd).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-                            </p>
-                          </div>
+                        <div className="text-right font-mono tabular-nums shrink-0">
+                          <span className="font-bold text-base text-[#183D2B]">{effectiveKg} kg</span>
+                          <p className="text-[11px] text-[#50544C] font-sans">
+                            ~{donation.quantity.servingsEstimate} portions
+                          </p>
                         </div>
+                      </div>
 
-                        {/* Dietary Tags */}
-                        <div className="flex flex-wrap gap-1">
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-[#50544C]">
+                        <span className="inline-flex items-center gap-1 font-medium text-[#252923]">
+                          <Clock className="w-3.5 h-3.5 text-[#C77A54]" aria-hidden="true" />
+                          Pickup by {deadlineStr}
+                        </span>
+                        <span className="capitalize">
+                          Storage: {donation.safety.storageCondition.replace(/_/g, ' ')}
+                          {donation.safety.temperatureCelsius !== undefined
+                            ? ` (${donation.safety.temperatureCelsius}°C)`
+                            : ''}
+                        </span>
+                        <span className="capitalize text-[#183D2B] font-medium">
+                          Safety: {donation.safety.assessmentOutcome.replace(/_/g, ' ').toLowerCase()}
+                        </span>
+                      </div>
+
+                      {donation.dietaryTags.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
                           {donation.dietaryTags.map((t) => (
-                            <span key={t} className="text-[10px] font-medium bg-[#E8EDE2] text-[#183D2B] px-2 py-0.5 rounded capitalize">
+                            <span
+                              key={t}
+                              className="text-[11px] font-medium bg-[#E8EDE2] text-[#183D2B] px-2 py-0.5 rounded capitalize"
+                            >
                               {t.replace('_', ' ')}
                             </span>
                           ))}
                         </div>
+                      )}
 
-                        {/* Actions */}
-                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 pt-2 border-t border-[#E2DFD2]">
+                      {warningLabel && (
+                        <div className="p-2.5 rounded-lg bg-[#C77A54]/10 border border-[#C77A54]/30 text-xs text-[#252923] flex items-start gap-2">
+                          <AlertTriangle className="w-4 h-4 text-[#C77A54] shrink-0 mt-0.5" aria-hidden="true" />
+                          <span>{warningLabel}</span>
+                        </div>
+                      )}
+
+                      <div className="pt-3 border-t border-[#E2DFD2] flex flex-wrap items-center justify-between gap-2.5">
+                        <div className="flex items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setInspectDonation(donation);
+                            }}
+                            className="min-h-[38px] px-3 py-1.5 text-xs font-semibold text-[#183D2B] bg-[#F7F6F0] border border-[#E2DFD2] hover:bg-[#E8EDE2] rounded-lg cursor-pointer"
+                          >
+                            View Details
+                          </button>
+
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
                               onViewSafetyAudit(donation);
                             }}
-                            className="text-xs text-[#647C50] hover:text-[#183D2B] underline text-left sm:text-center py-1 cursor-pointer"
+                            className="text-xs font-medium text-[#647C50] hover:text-[#183D2B] underline cursor-pointer"
                           >
-                            Inspect FSSAI Audit Log
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleInitiateReservation(donation);
-                            }}
-                            className="min-h-[44px] sm:min-h-[38px] px-4 py-2 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded shadow-xs cursor-pointer flex items-center justify-center"
-                          >
-                            Reserve Food Lot
+                            Safety Audit
                           </button>
                         </div>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleInitiateReservation(donation);
+                          }}
+                          className="min-h-[44px] sm:min-h-[38px] px-4 py-2 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded-lg cursor-pointer"
+                        >
+                          Reserve Food
+                        </button>
                       </div>
                     </div>
                   );
@@ -780,9 +1066,13 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
               )}
             </div>
 
-            {/* Right Map Column */}
-            <div className={`lg:col-span-5 lg:sticky lg:top-28 space-y-3 ${mobileDiscoverView === 'list' ? 'hidden lg:block' : 'block'}`}>
-              <div className="h-[380px] sm:h-[460px] lg:h-[560px] w-full">
+            {/* Right Interactive Map */}
+            <div
+              className={`lg:col-span-5 lg:sticky lg:top-20 space-y-2.5 ${
+                mobileDiscoverView === 'list' ? 'hidden lg:block' : 'block'
+              }`}
+            >
+              <div className="h-[380px] sm:h-[440px] lg:h-[520px] w-full">
                 <React.Suspense fallback={<MapFallback />}>
                   <LeafletMap
                     donations={availableDonations}
@@ -793,8 +1083,8 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
                   />
                 </React.Suspense>
               </div>
-              <p className="text-[11px] text-[#50544C] text-center">
-                Click any marker on the map to inspect available food lot and verified location.
+              <p className="text-[11px] text-[#50544C]">
+                Select a pin or listing to inspect pickup location. Distances shown are straight-line estimates, not driving route distance.
               </p>
             </div>
           </div>
@@ -802,313 +1092,572 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
       )}
 
       {/* ============================================================
-          PAGE 3: MY RESERVATIONS TAB (RESERVED, AWAITING COURIER)
+          PAGE 3: MY CLAIMS (UNIFIED RESERVATIONS + DELIVERIES)
           ============================================================ */}
-      {activeTab === 'reservations' && (
-        <div className="space-y-4 tab-pane-transition">
-          <div className="bg-white p-5 rounded-lg border border-[#E2DFD2] shadow-xs">
-            <h2 className="font-editorial text-xl font-bold text-[#183D2B] mb-1">
-              My Food Reservations
-            </h2>
-            <p className="text-xs text-[#50544C]">
-              Food donations currently reserved by your organization awaiting volunteer courier pickup.
+      {activeTab === 'claims' && (
+        <div className="space-y-5 tab-pane-transition">
+          <div className="pb-5 border-b border-[#E2DFD2]">
+            <h1 className="font-editorial text-2xl sm:text-3xl font-bold text-[#183D2B]">
+              My Claims
+            </h1>
+            <p className="text-sm text-[#50544C] mt-0.5">
+              Reserved batches awaiting volunteer pickup, active deliveries on the way, and incoming handovers.
             </p>
           </div>
 
-          {myReservations.length === 0 ? (
+          {/* Status Filters */}
+          <div className="flex items-center gap-1.5 bg-[#E8EDE2] p-1 rounded-lg overflow-x-auto no-scrollbar max-w-full sm:w-fit">
+            <button
+              type="button"
+              onClick={() => setClaimsFilter('all')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md whitespace-nowrap min-h-[38px] transition-colors cursor-pointer ${
+                claimsFilter === 'all' ? 'bg-white text-[#183D2B]' : 'text-[#50544C] hover:text-[#252923]'
+              }`}
+            >
+              All Active ({myActiveClaims.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setClaimsFilter('awaiting_volunteer')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md whitespace-nowrap min-h-[38px] transition-colors cursor-pointer ${
+                claimsFilter === 'awaiting_volunteer'
+                  ? 'bg-white text-[#183D2B]'
+                  : 'text-[#50544C] hover:text-[#252923]'
+              }`}
+            >
+              Awaiting Volunteer ({awaitingVolunteerClaims.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setClaimsFilter('in_transit')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md whitespace-nowrap min-h-[38px] transition-colors cursor-pointer ${
+                claimsFilter === 'in_transit' ? 'bg-white text-[#183D2B]' : 'text-[#50544C] hover:text-[#252923]'
+              }`}
+            >
+              In Transit ({inTransitClaims.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setClaimsFilter('ready')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-md whitespace-nowrap min-h-[38px] transition-colors cursor-pointer ${
+                claimsFilter === 'ready' ? 'bg-white text-[#183D2B]' : 'text-[#50544C] hover:text-[#252923]'
+              }`}
+            >
+              Ready to Receive ({readyToReceiveClaims.length})
+            </button>
+          </div>
+
+          {filteredClaims.length === 0 ? (
             <EmptyState
               variant="ngo-reservations"
-              title="Claim fresh meals for your community hall."
-              description="Browse the discovery pool to claim fresh, nutritious meals from local commercial kitchens."
-              actionText="Browse Available Food"
+              compact
+              title={claimsFilter === 'all' ? 'No active food claims' : 'No matching claims'}
+              description={
+                claimsFilter === 'all'
+                  ? 'When your organization reserves surplus food, delivery progress and handover actions appear here.'
+                  : 'Switch filters to view other active claims or browse available donations.'
+              }
+              actionText={claimsFilter === 'all' ? 'Discover Food' : 'Show All Active'}
               actionIcon={<ArrowRight className="w-3.5 h-3.5" />}
-              onAction={() => handleTabSelect('discover')}
+              onAction={
+                claimsFilter === 'all' ? () => handleTabSelect('discover') : () => setClaimsFilter('all')
+              }
             />
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              {myReservations.map((claim) => (
-                <div key={claim.id} className="bg-white rounded-lg border border-[#E2DFD2] p-5 space-y-4 shadow-xs">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <span className="text-[11px] font-semibold text-[#647C50] uppercase tracking-wider">
-                        Donor: {claim.donorName}
-                      </span>
-                      <h3 className="font-editorial text-lg font-bold text-[#183D2B] mt-0.5">
-                        {claim.foodName}
-                      </h3>
-                      <p className="text-xs text-[#50544C]">{claim.donorAddress}</p>
+            <div className="space-y-4">
+              {filteredClaims.map((claim) => {
+                const effectiveKg = getEffectiveKg(claim);
+                const deadlineStr = new Date(claim.pickupWindowEnd).toLocaleTimeString([], {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                });
+                const isExpanded = expandedRouteClaimId === claim.id;
+                const canRelease = claim.status === 'reserved';
+                const canConfirmReceipt = READY_TO_RECEIVE_STATUSES.includes(claim.status);
+                const canReportIssue =
+                  ['picked_up', 'in_transit', 'awaiting_ngo_confirmation', 'delivery_issue'].includes(
+                    claim.status
+                  ) && !claim.discrepancyReport;
+
+                return (
+                  <div
+                    key={claim.id}
+                    className={`bg-white rounded-xl border p-5 space-y-4 ${
+                      canConfirmReceipt ? 'border-[#183D2B]' : 'border-[#E2DFD2]'
+                    }`}
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                      <div className="space-y-1 min-w-0">
+                        <p className="text-xs font-medium text-[#647C50]">
+                          From {claim.donorName}
+                          {claim.donorAddress ? ` · ${claim.donorAddress}` : ''}
+                        </p>
+                        <h3 className="font-editorial text-lg font-bold text-[#183D2B]">
+                          {claim.foodName}
+                        </h3>
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#50544C]">
+                          <span>
+                            <strong className="font-mono text-[#252923]">{effectiveKg} kg</strong> (
+                            {claim.quantity.pickupConfirmedKg ? 'picked up' : 'estimated'})
+                          </span>
+                          <span className="inline-flex items-center gap-1">
+                            <Clock className="w-3.5 h-3.5 text-[#C77A54]" aria-hidden="true" />
+                            Pickup by {deadlineStr}
+                          </span>
+                          <span>
+                            {hasAssignedVolunteer(claim)
+                              ? `Volunteer: ${claim.assignedVolunteerName}${
+                                  claim.volunteerPhone ? ` (${claim.volunteerPhone})` : ''
+                                }`
+                              : 'Volunteer: Awaiting Volunteer'}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="shrink-0">
+                        <StatusBadge status={claim.status} />
+                      </div>
                     </div>
-                    <StatusBadge status={claim.status} />
-                  </div>
 
-                  <div className="grid grid-cols-2 gap-3 text-xs bg-[#F7F6F0] p-3 rounded border border-[#E2DFD2]">
-                    <div>
-                      <p className="text-[#647C50]">Reserved Quantity</p>
-                      <p className="font-bold text-[#183D2B] font-mono tabular-nums text-sm">
-                        {claim.quantity.measuredKg || claim.quantity.donorEstimatedKg} kg
-                      </p>
-                      <p className="text-[10px] text-[#50544C]">~{claim.quantity.servingsEstimate} meals</p>
-                    </div>
-                    <div>
-                      <p className="text-[#647C50]">Pickup Window</p>
-                      <p className="font-medium text-[#252923]">
-                        Until {new Date(claim.pickupWindowEnd).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                      </p>
-                      <p className="text-[10px] text-[#C77A54]">Courier dispatch pending</p>
-                    </div>
-                  </div>
+                    {/* Expandable Delivery Stepper + Single Lazy Route Map */}
+                    {isExpanded && (
+                      <div className="pt-3 border-t border-[#E2DFD2] space-y-3">
+                        <p className="text-xs font-semibold text-[#183D2B]">Delivery Progress</p>
+                        <DeliveryStepper status={claim.status} />
+                        {claim.donorLat && claim.donorLng && claim.ngoLat && claim.ngoLng && (
+                          <div className="h-48 w-full rounded-lg overflow-hidden border border-[#E2DFD2]">
+                            <React.Suspense fallback={<MapFallback />}>
+                              <DeliveryRouteMap
+                                donorLat={claim.donorLat}
+                                donorLng={claim.donorLng}
+                                donorName={claim.donorName}
+                                ngoLat={claim.ngoLat}
+                                ngoLng={claim.ngoLng}
+                                ngoName={claim.reservedByNgoName || ngoName}
+                                status={claim.status}
+                              />
+                            </React.Suspense>
+                          </div>
+                        )}
+                      </div>
+                    )}
 
-                  {/* Actions */}
-                  <div className="pt-2 flex items-center justify-between border-t border-[#E2DFD2]">
-                    <button
-                      onClick={() => onViewSafetyAudit(claim)}
-                      className="text-xs text-[#183D2B] hover:underline font-medium"
-                    >
-                      Safety Audit
-                    </button>
+                    {/* Action Bar (Strictly Lifecycle Permitted) */}
+                    <div className="pt-3 border-t border-[#E2DFD2] flex flex-wrap items-center justify-between gap-2.5">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setExpandedRouteClaimId(isExpanded ? null : claim.id)}
+                          aria-expanded={isExpanded}
+                          className="min-h-[38px] px-3 py-1.5 text-xs font-semibold text-[#183D2B] bg-[#E8EDE2] hover:bg-[#dce3d4] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Truck className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>{isExpanded ? 'Hide Progress' : 'Delivery Progress'}</span>
+                        </button>
 
-                    <button
-                      onClick={() => handleReleaseReservation(claim.id)}
-                      className="text-xs text-[#C77A54] hover:underline font-medium"
-                    >
-                      Release Reservation
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+                        <button
+                          type="button"
+                          onClick={() => onViewSafetyAudit(claim)}
+                          className="min-h-[38px] px-3 py-1.5 text-xs font-semibold text-[#183D2B] bg-[#F7F6F0] border border-[#E2DFD2] hover:bg-[#E8EDE2] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5 text-[#647C50]" aria-hidden="true" />
+                          <span>Safety Audit</span>
+                        </button>
 
-      {/* ============================================================
-          PAGE 4: DELIVERIES TAB (IN-FLIGHT COURIERS & INTAKE SIGN-OFF)
-          ============================================================ */}
-      {activeTab === 'deliveries' && (
-        <div className="space-y-4 tab-pane-transition">
-          <div className="bg-white p-5 rounded-lg border border-[#E2DFD2] shadow-xs">
-            <h2 className="font-editorial text-xl font-bold text-[#183D2B] mb-1">
-              Active Delivery Runs & Intake Sign-Off
-            </h2>
-            <p className="text-xs text-[#50544C]">
-              Monitor volunteer couriers currently transporting food to {ngoName} and verify physical handovers.
-            </p>
-          </div>
+                        {canRelease && (
+                          <button
+                            type="button"
+                            onClick={() => handleReleaseReservation(claim.id)}
+                            className="min-h-[38px] px-3 py-1.5 text-xs font-semibold text-[#C77A54] hover:underline cursor-pointer"
+                          >
+                            Release Reservation
+                          </button>
+                        )}
 
-          {myDeliveries.length === 0 ? (
-            <EmptyState
-              variant="ngo-deliveries"
-              title="All active deliveries safely completed."
-              description="When a volunteer courier accepts a dispatch run for your claimed food, live tracking and handover verification will appear here."
-              actionText="View Reserved Batches"
-              actionIcon={<ArrowRight className="w-3.5 h-3.5" />}
-              onAction={() => handleTabSelect('reservations')}
-            />
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              {myDeliveries.map((claim) => (
-                <div key={claim.id} className="bg-white rounded-lg border border-[#E2DFD2] p-5 space-y-4 shadow-xs">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <span className="text-[11px] font-semibold text-[#647C50] uppercase tracking-wider">
-                        From: {claim.donorName}
-                      </span>
-                      <h3 className="font-editorial text-lg font-bold text-[#183D2B] mt-0.5">
-                        {claim.foodName}
-                      </h3>
-                    </div>
-                    <StatusBadge status={claim.status} />
-                  </div>
+                        {canReportIssue && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDiscrepancyDonation(claim);
+                              setIssueDetailsInput('');
+                              setIssueWeightInput('');
+                            }}
+                            className="min-h-[38px] px-3 py-1.5 text-xs font-semibold text-[#C77A54] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Report Issue</span>
+                          </button>
+                        )}
+                      </div>
 
-                  <div className="grid grid-cols-2 gap-3 text-xs bg-[#F7F6F0] p-3 rounded border border-[#E2DFD2]">
-                    <div>
-                      <p className="text-[#647C50]">Quantity Ledger</p>
-                      <p className="font-bold text-[#183D2B] font-mono tabular-nums text-sm">
-                        {claim.quantity.pickupConfirmedKg || claim.quantity.measuredKg || claim.quantity.donorEstimatedKg} kg
-                      </p>
-                      <p className="text-[10px] text-[#50544C]">
-                        {claim.quantity.pickupConfirmedKg ? 'Scale-Verified Pickup' : 'Donor Estimate'}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-[#647C50]">Assigned Delivery Partner</p>
-                      <p className="font-medium text-[#252923]">
-                        {claim.assignedVolunteerName || 'Courier Assigned'}
-                      </p>
-                      {claim.volunteerPhone && (
-                        <p className="text-[10px] text-[#50544C]">Phone: {claim.volunteerPhone}</p>
+                      {canConfirmReceipt && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenConfirmReceipt(claim)}
+                          className="min-h-[44px] sm:min-h-[38px] px-4 py-2 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Confirm Food Received</span>
+                        </button>
                       )}
                     </div>
                   </div>
-
-                  {/* Animated Delivery Stepper */}
-                  <div className="space-y-1.5">
-                    <p className="font-semibold text-xs text-[#252923]">Delivery Sequence</p>
-                    <DeliveryStepper status={claim.status} />
-                  </div>
-
-                  {/* Live Route Map if coordinates are present on both sides */}
-                  {claim.donorLat && claim.donorLng && claim.ngoLat && claim.ngoLng ? (
-                    <div className="h-44 w-full rounded-lg overflow-hidden border border-[#E2DFD2]">
-                      <React.Suspense fallback={<MapFallback />}>
-                        <DeliveryRouteMap
-                          donorLat={claim.donorLat}
-                          donorLng={claim.donorLng}
-                          donorName={claim.donorName}
-                          ngoLat={claim.ngoLat}
-                          ngoLng={claim.ngoLng}
-                          ngoName={claim.reservedByNgoName || ngoName}
-                          status={claim.status}
-                        />
-                      </React.Suspense>
-                    </div>
-                  ) : null}
-
-                  {/* ACTION BAR */}
-                  <div className="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 border-t border-[#E2DFD2]">
-                    <div className="flex items-center gap-3">
-                      <button
-                        onClick={() => onViewSafetyAudit(claim)}
-                        className="text-xs text-[#183D2B] hover:underline font-medium"
-                      >
-                        Safety Log
-                      </button>
-
-                      <button
-                        onClick={() => {
-                          setDiscrepancyDonation(claim);
-                          setIssueDetailsInput('');
-                        }}
-                        className="text-xs text-[#C77A54] hover:underline font-medium flex items-center gap-1"
-                      >
-                        <AlertTriangle className="w-3 h-3 text-[#C77A54]" />
-                        <span>Report Issue</span>
-                      </button>
-                    </div>
-
-                    <div className="flex items-center gap-2 self-end sm:self-auto">
-                      {/* Confirm Receipt Button */}
-                      {claim.status === 'awaiting_ngo_confirmation' ? (
-                        <button
-                          onClick={() => handleOpenConfirmReceipt(claim)}
-                          className="px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-800 hover:bg-emerald-900 rounded shadow-xs flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Check className="w-3.5 h-3.5" />
-                          <span>Confirm Food Received</span>
-                        </button>
-                      ) : ['picked_up', 'in_transit'].includes(claim.status) ? (
-                        <span className="text-[11px] text-[#50544C] italic bg-[#E2DFD2]/50 px-2.5 py-1 rounded">
-                          Courier in transit · Awaiting arrival
-                        </span>
-                      ) : null}
-                    </div>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
       )}
 
       {/* ============================================================
-          PAGE 5: HISTORY TAB (COMPLETED RECEIPTS)
+          PAGE 4: FOOD HISTORY (TABLE + MOBILE LIST)
           ============================================================ */}
       {activeTab === 'history' && (
-        <div className="space-y-4 tab-pane-transition">
-          <div className="bg-white p-5 rounded-lg border border-[#E2DFD2] shadow-xs">
-            <h2 className="font-editorial text-xl font-bold text-[#183D2B] mb-1">
-              Completed Redirection History
-            </h2>
-            <p className="text-xs text-[#50544C]">
-              Past donations successfully received and served at {ngoName}.
+        <div className="space-y-5 tab-pane-transition">
+          <div className="pb-5 border-b border-[#E2DFD2]">
+            <h1 className="font-editorial text-2xl sm:text-3xl font-bold text-[#183D2B]">
+              Food History
+            </h1>
+            <p className="text-sm text-[#50544C] mt-0.5">
+              Completed deliveries received by {ngoName} with verified receipts.
             </p>
           </div>
 
-          {completedHistory.length === 0 ? (
-            <EmptyState
-              variant="donor-history"
-              title="Your shelter redirection history."
-              description="Verified handovers and official impact receipts will be archived and celebrated here."
-              actionText="Find Surplus to Reserve"
-              actionIcon={<ArrowRight className="w-3.5 h-3.5" />}
-              onAction={() => handleTabSelect('discover')}
-            />
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              {completedHistory.map((item) => (
-                <div key={item.id} className="bg-white rounded-lg border border-[#E2DFD2] p-5 space-y-3 shadow-xs">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <span className="text-[11px] font-semibold text-[#647C50] uppercase tracking-wider">
-                        From {item.donorName}
-                      </span>
-                      <h3 className="font-editorial text-lg font-bold text-[#183D2B] mt-0.5">
-                        {item.foodName}
-                      </h3>
-                    </div>
-                    <StatusBadge status={item.status} />
-                  </div>
-
-                  <div className="grid grid-cols-3 gap-2 bg-[#F7F6F0] p-3 rounded text-center text-xs border border-[#E2DFD2]">
-                    <div>
-                      <p className="text-[10px] text-[#647C50]">Received Weight</p>
-                      <p className="font-bold text-[#183D2B] font-mono text-sm">{item.quantity.deliveredKg || item.quantity.donorEstimatedKg} kg</p>
-                    </div>
-                    <div>
-                      <p className="text-[10px] text-[#647C50]">Portions Served</p>
-                      <p className="font-bold text-[#183D2B] font-mono text-sm">~{item.impactReceipt?.mealsProvided || item.quantity.servingsEstimate}</p>
-                    </div>
-                    <div>
-                      <p className="text-[10px] text-[#647C50]">Courier Handover</p>
-                      <p className="font-medium text-[#252923] text-xs truncate">{item.assignedVolunteerName || 'Courier'}</p>
-                    </div>
-                  </div>
-
-                  <div className="pt-2 flex justify-between items-center border-t border-[#E2DFD2]">
-                    <button
-                      onClick={() => onViewSafetyAudit(item)}
-                      className="text-xs text-[#183D2B] hover:underline font-medium"
-                    >
-                      Audit Log
-                    </button>
-                    {item.impactReceipt && (
-                      <button
-                        onClick={() => setReceiptDonation(item)}
-                        className="text-xs text-emerald-800 hover:text-emerald-950 font-medium underline flex items-center gap-1"
-                      >
-                        <FileText className="w-3.5 h-3.5" />
-                        <span>View Verified Receipt</span>
-                      </button>
-                    )}
-                  </div>
+          <div className="bg-white rounded-xl border border-[#E2DFD2] overflow-hidden">
+            {completedHistory.length === 0 ? (
+              <EmptyState
+                variant="donor-history"
+                compact
+                title="No received donations yet"
+                description="Confirmed deliveries and verified receipts will appear here."
+                actionText="Discover Food"
+                actionIcon={<ArrowRight className="w-4 h-4" />}
+                onAction={() => handleTabSelect('discover')}
+                className="border-0 shadow-none"
+              />
+            ) : (
+              <>
+                {/* Desktop History Table */}
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead className="bg-[#F7F6F0] text-[#647C50] font-semibold border-b border-[#E2DFD2] text-xs uppercase tracking-wider">
+                      <tr>
+                        <th className="py-3 px-5">Food Item</th>
+                        <th className="py-3 px-4">Date Received</th>
+                        <th className="py-3 px-4">Quantity</th>
+                        <th className="py-3 px-4">Status</th>
+                        <th className="py-3 px-5 text-right">Details</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E2DFD2] text-[#252923]">
+                      {completedHistory.map((item) => {
+                        const receivedKg = getEffectiveKg(item);
+                        return (
+                          <tr key={item.id} className="hover:bg-[#F7F6F0]/50 transition-colors">
+                            <td className="py-4 px-5">
+                              <p className="font-semibold text-[#183D2B]">{item.foodName}</p>
+                              <p className="text-xs text-[#50544C]">From {item.donorName}</p>
+                            </td>
+                            <td className="py-4 px-4 text-xs text-[#50544C] whitespace-nowrap">
+                              {new Date(item.updatedAt || item.createdAt).toLocaleDateString([], {
+                                year: 'numeric',
+                                month: 'short',
+                                day: 'numeric',
+                              })}
+                            </td>
+                            <td className="py-4 px-4 font-mono font-bold text-[#183D2B] whitespace-nowrap">
+                              {receivedKg} kg
+                            </td>
+                            <td className="py-4 px-4 whitespace-nowrap">
+                              <StatusBadge status={item.status} />
+                            </td>
+                            <td className="py-4 px-5 text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => setInspectDonation(item)}
+                                className="min-h-[38px] px-3 py-1.5 text-xs font-semibold text-[#183D2B] bg-[#E8EDE2] hover:bg-[#dce3d4] rounded-lg cursor-pointer"
+                              >
+                                View Details
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
-              ))}
-            </div>
-          )}
+
+                {/* Mobile History List */}
+                <div className="block md:hidden divide-y divide-[#E2DFD2]">
+                  {completedHistory.map((item) => {
+                    const receivedKg = getEffectiveKg(item);
+                    return (
+                      <div key={item.id} className="p-4 space-y-2 bg-white">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <h3 className="font-semibold text-sm text-[#183D2B] leading-snug">
+                              {item.foodName}
+                            </h3>
+                            <p className="text-xs text-[#50544C] mt-0.5">
+                              <span className="font-mono font-semibold text-[#252923]">
+                                {receivedKg} kg
+                              </span>
+                              {' · '}
+                              {new Date(item.updatedAt || item.createdAt).toLocaleDateString([], {
+                                year: 'numeric',
+                                month: 'short',
+                                day: 'numeric',
+                              })}
+                            </p>
+                          </div>
+                          <StatusBadge status={item.status} />
+                        </div>
+
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() => setInspectDonation(item)}
+                            className="min-h-[38px] px-3.5 py-1.5 text-xs font-semibold text-[#183D2B] bg-[#E8EDE2] hover:bg-[#dce3d4] rounded-lg cursor-pointer"
+                          >
+                            View Details
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
         </div>
       )}
 
       {/* ============================================================
-          SHARED NGO MODALS
+          MODALS (CLEAN DETAIL VIEW WITHOUT RAW INTERNAL IDs)
           ============================================================ */}
 
-      {/* RESERVATION CONFIRMATION DIALOG (Atomic Locking Step) */}
+      {/* INSPECT FOOD DETAILS MODAL (Used in Overview, Discover Food, My Claims, Food History) */}
+      {inspectDonation && (
+        <AccessibleModal
+          isOpen={Boolean(inspectDonation)}
+          onClose={() => setInspectDonation(null)}
+          aria-labelledby="ngo-inspect-title"
+        >
+          <div className="bg-[#F7F6F0] rounded-xl max-w-lg w-full border border-[#E2DFD2] shadow-2xl p-4 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-3 border-b border-[#E2DFD2] pb-3">
+              <div>
+                <p className="text-xs font-medium text-[#647C50]">{inspectDonation.donorName}</p>
+                <h3
+                  id="ngo-inspect-title"
+                  className="font-editorial text-lg sm:text-xl font-bold text-[#183D2B]"
+                >
+                  {inspectDonation.foodName}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectDonation(null)}
+                aria-label="Close dialog"
+                className="text-[#50544C] hover:text-[#252923] p-1.5 min-w-[36px] min-h-[36px] flex items-center justify-center rounded focus-visible:ring-2 focus-visible:ring-[#183D2B] focus-visible:outline-none cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-white p-4 rounded-lg border border-[#E2DFD2] space-y-3.5 text-xs">
+              <div className="flex justify-between items-center">
+                <span className="text-[#647C50] font-medium">Status</span>
+                <StatusBadge status={inspectDonation.status} />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 pt-2.5 border-t border-[#E2DFD2]">
+                <div>
+                  <p className="text-[#647C50]">Quantity &amp; Portions</p>
+                  <p className="font-bold text-sm text-[#183D2B] font-mono">
+                    {getEffectiveKg(inspectDonation)} kg
+                  </p>
+                  <p className="text-[11px] text-[#50544C]">
+                    ~
+                    {inspectDonation.impactReceipt?.mealsProvided ||
+                      inspectDonation.quantity.servingsEstimate}{' '}
+                    estimated portions
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[#647C50]">Pickup Window</p>
+                  <p className="font-semibold text-sm text-[#183D2B]">
+                    Until{' '}
+                    {new Date(inspectDonation.pickupWindowEnd).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </p>
+                  {getApproxDistanceKm(inspectDonation) !== null && (
+                    <p className="text-[11px] text-[#50544C]">
+                      ~{getApproxDistanceKm(inspectDonation)!.toFixed(1)} km est. straight-line
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* Description, Ingredients & Dietary Info */}
+              {inspectDonation.description && (
+                <div className="pt-2.5 border-t border-[#E2DFD2] space-y-1">
+                  <p className="text-[#647C50] font-semibold uppercase tracking-wider text-[11px]">
+                    Description &amp; Ingredients
+                  </p>
+                  <p className="text-[#252923] leading-relaxed">{inspectDonation.description}</p>
+                </div>
+              )}
+
+              {/* Storage, Temperature, Packaging & Allergens */}
+              <div className="pt-2.5 border-t border-[#E2DFD2] grid grid-cols-2 gap-3">
+                <div>
+                  <p className="text-[#647C50]">Storage &amp; Temperature</p>
+                  <p className="font-medium text-[#252923] capitalize">
+                    {inspectDonation.safety.storageCondition.replace(/_/g, ' ')}
+                    {inspectDonation.safety.temperatureCelsius !== undefined
+                      ? ` (${inspectDonation.safety.temperatureCelsius}°C)`
+                      : ''}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[#647C50]">Packaging &amp; Allergens</p>
+                  <p className="font-medium text-[#252923] capitalize">
+                    {(inspectDonation.safety.packagingCondition || 'covered_clean').replace(/_/g, ' ')}
+                  </p>
+                  <p className="text-[11px] text-[#50544C]">
+                    {inspectDonation.safety.isAllergenLabelled
+                      ? 'Allergen labels marked'
+                      : 'Allergen labels unconfirmed'}
+                  </p>
+                </div>
+              </div>
+
+              {getSafetyWarningLabel(inspectDonation) && (
+                <div className="p-2.5 bg-[#C77A54]/10 border border-[#C77A54]/30 rounded-lg text-xs text-[#252923] flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-[#C77A54] shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{getSafetyWarningLabel(inspectDonation)}</span>
+                </div>
+              )}
+
+              {/* Donor & Volunteer Info */}
+              <div className="pt-2.5 border-t border-[#E2DFD2] space-y-1">
+                <p className="text-[#647C50] font-semibold uppercase tracking-wider text-[11px]">
+                  Donor &amp; Delivery
+                </p>
+                <p className="font-semibold text-[#252923]">{inspectDonation.donorName}</p>
+                {inspectDonation.donorAddress && (
+                  <p className="text-[#50544C]">{inspectDonation.donorAddress}</p>
+                )}
+                {hasAssignedVolunteer(inspectDonation) && (
+                  <p className="text-[#183D2B]">
+                    Volunteer: <span className="font-medium">{inspectDonation.assignedVolunteerName}</span>
+                  </p>
+                )}
+              </div>
+
+              {/* Timeline */}
+              <div className="pt-2.5 border-t border-[#E2DFD2] space-y-1.5">
+                <p className="text-[#647C50] font-semibold uppercase tracking-wider text-[11px]">
+                  Activity Log
+                </p>
+                <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                  {inspectDonation.timeline.map((item, idx) => (
+                    <div
+                      key={idx}
+                      className="p-2 bg-[#F7F6F0] rounded border border-[#E2DFD2] text-[11px]"
+                    >
+                      <div className="flex justify-between items-center font-medium text-[#183D2B]">
+                        <span>{item.actor}</span>
+                        <span className="font-mono text-[10px] text-[#50544C]">
+                          {new Date(item.timestamp).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                      </div>
+                      <p className="text-[#50544C] mt-0.5">
+                        {item.note || item.status.replace(/_/g, ' ')}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = inspectDonation;
+                    setInspectDonation(null);
+                    onViewSafetyAudit(target);
+                  }}
+                  className="min-h-[38px] px-3 py-1.5 text-xs font-semibold text-[#183D2B] bg-white border border-[#E2DFD2] hover:bg-[#E8EDE2]/50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#647C50]" aria-hidden="true" />
+                  <span>Safety Audit</span>
+                </button>
+
+                {inspectDonation.status === 'delivered' && inspectDonation.impactReceipt && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = inspectDonation;
+                      setInspectDonation(null);
+                      setReceiptDonation(target);
+                    }}
+                    className="min-h-[38px] px-3 py-1.5 text-xs font-semibold text-[#183D2B] bg-[#E8EDE2] hover:bg-[#dce3d4] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>View Receipt</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                {inspectDonation.status === 'available' && (
+                  <button
+                    type="button"
+                    onClick={() => handleInitiateReservation(inspectDonation)}
+                    className="min-h-[44px] sm:min-h-[38px] px-4 py-2 text-xs font-semibold text-white bg-[#183D2B] rounded-lg hover:bg-[#254F38] cursor-pointer"
+                  >
+                    Reserve Food
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setInspectDonation(null)}
+                  className="min-h-[44px] sm:min-h-[38px] px-4 py-2 text-xs font-semibold text-[#183D2B] bg-white border border-[#E2DFD2] rounded-lg hover:bg-[#F7F6F0] cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        </AccessibleModal>
+      )}
+
+      {/* RESERVATION CONFIRMATION DIALOG (90-Second Lock) */}
       {reservingDonation && (
         <AccessibleModal
           isOpen={Boolean(reservingDonation)}
-          onClose={() => setReservingDonation(null)}
+          onClose={handleCancelReservationDialog}
           aria-labelledby="confirm-reservation-title"
         >
-          <div className="bg-[#F7F6F0] rounded-xl max-w-lg w-full border border-[#E2DFD2] shadow-2xl p-4 sm:p-6 space-y-4 sm:space-y-5">
+          <div className="bg-[#F7F6F0] rounded-xl max-w-lg w-full border border-[#E2DFD2] shadow-2xl p-4 sm:p-6 space-y-4">
             <div className="flex items-start justify-between">
               <div className="flex items-center gap-2 text-[#183D2B]">
-                <HeartHandshake className="w-5 h-5 text-[#C77A54] shrink-0" />
+                <HeartHandshake className="w-5 h-5 text-[#C77A54] shrink-0" aria-hidden="true" />
                 <h3 id="confirm-reservation-title" className="font-editorial text-lg sm:text-xl font-bold">
                   Confirm Food Reservation
                 </h3>
               </div>
               <button
-                onClick={() => setReservingDonation(null)}
+                type="button"
+                onClick={handleCancelReservationDialog}
                 aria-label="Close reservation dialog"
                 className="text-[#50544C] hover:text-[#252923] p-1.5 min-w-[36px] min-h-[36px] flex items-center justify-center rounded focus-visible:ring-2 focus-visible:ring-[#183D2B] focus-visible:outline-none cursor-pointer"
               >
@@ -1116,38 +1665,38 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
               </button>
             </div>
 
-            <div className="bg-white p-3.5 sm:p-4 rounded border border-[#E2DFD2] space-y-2 text-xs">
+            <div className="bg-white p-4 rounded-lg border border-[#E2DFD2] space-y-2 text-xs">
               <p className="font-semibold text-sm text-[#183D2B]">{reservingDonation.foodName}</p>
-              <p className="text-[#50544C]">Donor: {reservingDonation.donorName} ({reservingDonation.donorAddress})</p>
+              <p className="text-[#50544C]">
+                From {reservingDonation.donorName} ({reservingDonation.donorAddress})
+              </p>
               <div className="flex items-center gap-4 pt-2 font-mono tabular-nums">
                 <span>
-                  <strong>
-                    {reservingDonation.quantity.pickupConfirmedKg ||
-                      reservingDonation.quantity.measuredKg ||
-                      reservingDonation.quantity.donorEstimatedKg}
-                  </strong>{' '}
-                  kg surplus
+                  <strong>{getEffectiveKg(reservingDonation)} kg</strong> surplus
                 </span>
                 <span>·</span>
-                <span>~{reservingDonation.quantity.servingsEstimate} community meals</span>
+                <span>~{reservingDonation.quantity.servingsEstimate} estimated meals</span>
               </div>
             </div>
 
-            <div className="p-3 bg-amber-50 border border-amber-200 rounded text-xs text-amber-900 space-y-1">
-              <p className="font-semibold flex items-center gap-1.5">
-                <Clock className="w-3.5 h-3.5 text-amber-700" />
-                Intake Confirmation Responsibility
+            <div className="p-3 bg-[#E8EDE2] border border-[#D3DECD] rounded-lg text-xs text-[#252923] space-y-1">
+              <p className="font-semibold flex items-center justify-between gap-2 text-[#183D2B]">
+                <span className="inline-flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Temporary hold active</span>
+                </span>
+                <span className="font-mono">{lockSecondsRemaining}s</span>
               </p>
-              <p className="text-[11px] text-amber-800">
-                By completing reservation, your organization commits to receiving and verifying this food batch. FoodBridge will notify volunteer couriers for immediate pickup.
+              <p className="text-[11px] text-[#50544C] leading-relaxed">
+                Confirming reserves this food for your organization and notifies volunteer couriers for pickup.
               </p>
             </div>
 
             <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setReservingDonation(null)}
-                className="min-h-[44px] sm:min-h-[38px] px-4 py-2 text-xs font-semibold text-[#50544C] hover:text-[#252923] rounded flex items-center justify-center cursor-pointer"
+                onClick={handleCancelReservationDialog}
+                className="min-h-[44px] sm:min-h-[38px] px-4 py-2 text-xs font-semibold text-[#50544C] hover:text-[#252923] rounded-lg flex items-center justify-center cursor-pointer"
               >
                 Release Hold
               </button>
@@ -1155,31 +1704,32 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
                 type="button"
                 disabled={confirmLocking}
                 onClick={handleConfirmReservationSubmit}
-                className="min-h-[44px] sm:min-h-[38px] px-5 py-2 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded shadow-xs disabled:opacity-50 cursor-pointer flex items-center justify-center"
+                className="min-h-[44px] sm:min-h-[38px] px-5 py-2 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded-lg disabled:opacity-50 cursor-pointer flex items-center justify-center"
               >
-                {confirmLocking ? 'Locking...' : 'Confirm Reservation'}
+                {confirmLocking ? 'Confirming...' : 'Confirm Reservation'}
               </button>
             </div>
           </div>
         </AccessibleModal>
       )}
 
-      {/* NGO CONFIRM FOOD RECEIVED MODAL */}
+      {/* CONFIRM FOOD RECEIVED MODAL */}
       {confirmReceiptDonation && (
         <AccessibleModal
           isOpen={Boolean(confirmReceiptDonation)}
           onClose={() => setConfirmReceiptDonation(null)}
           aria-labelledby="confirm-receipt-title"
         >
-          <div className="bg-[#F7F6F0] rounded-xl max-w-lg w-full border border-[#E2DFD2] shadow-2xl p-4 sm:p-6 space-y-4 sm:space-y-5">
+          <div className="bg-[#F7F6F0] rounded-xl max-w-lg w-full border border-[#E2DFD2] shadow-2xl p-4 sm:p-6 space-y-4">
             <div className="flex items-start justify-between border-b border-[#E2DFD2] pb-3">
-              <div className="flex items-center gap-2 text-emerald-800">
-                <Check className="w-5 h-5 shrink-0" />
+              <div className="flex items-center gap-2 text-[#183D2B]">
+                <Check className="w-5 h-5 shrink-0" aria-hidden="true" />
                 <h3 id="confirm-receipt-title" className="font-editorial text-lg sm:text-xl font-bold">
-                  Confirm Food Receipt & Distribution
+                  Confirm Food Received
                 </h3>
               </div>
               <button
+                type="button"
                 onClick={() => setConfirmReceiptDonation(null)}
                 aria-label="Close dialog"
                 className="text-[#50544C] hover:text-[#252923] p-1.5 min-w-[36px] min-h-[36px] flex items-center justify-center rounded focus-visible:ring-2 focus-visible:ring-[#183D2B] focus-visible:outline-none cursor-pointer"
@@ -1189,14 +1739,18 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
             </div>
 
             <p className="text-xs text-[#50544C]">
-              Verify incoming batch for <strong className="text-[#252923]">"{confirmReceiptDonation.foodName}"</strong> delivered by{' '}
-              <strong className="text-[#252923]">{confirmReceiptDonation.assignedVolunteerName || 'Volunteer Courier'}</strong>.
+              Verify incoming food for{' '}
+              <strong className="text-[#252923]">&ldquo;{confirmReceiptDonation.foodName}&rdquo;</strong> delivered by{' '}
+              <strong className="text-[#252923]">
+                {confirmReceiptDonation.assignedVolunteerName || 'Volunteer Courier'}
+              </strong>
+              .
             </p>
 
             <form onSubmit={handleSubmitConfirmReceipt} className="space-y-4 text-xs">
               <div>
                 <label className="block font-semibold text-[#252923] mb-1">
-                  Verified Intake Weight (kg) *
+                  Received Weight (kg) *
                 </label>
                 <input
                   type="number"
@@ -1204,35 +1758,38 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
                   step="0.1"
                   value={receivedKgInput}
                   onChange={(e) => setReceivedKgInput(e.target.value)}
-                  className="w-full px-3 py-2.5 sm:py-2 bg-white border border-[#E2DFD2] rounded font-mono font-bold text-base sm:text-sm"
+                  className="w-full px-3 py-2.5 sm:py-2 bg-white border border-[#E2DFD2] rounded-lg font-mono font-bold text-base sm:text-sm"
                 />
                 <p className="text-[11px] text-[#647C50] mt-1">
-                  Expected weight: {confirmReceiptDonation.quantity.pickupConfirmedKg || confirmReceiptDonation.quantity.donorEstimatedKg} kg
+                  Expected weight:{' '}
+                  {confirmReceiptDonation.quantity.pickupConfirmedKg ||
+                    confirmReceiptDonation.quantity.donorEstimatedKg}{' '}
+                  kg
                 </p>
               </div>
 
               <div>
                 <label className="block font-semibold text-[#252923] mb-1">
-                  Receiving Supervisor / Kitchen Manager Name *
+                  Receiving Staff / Supervisor Name *
                 </label>
                 <input
                   type="text"
                   required
                   value={receivingSupervisorInput}
                   onChange={(e) => setReceivingSupervisorInput(e.target.value)}
-                  className="w-full px-3 py-2.5 sm:py-2 bg-white border border-[#E2DFD2] rounded text-base sm:text-xs"
+                  className="w-full px-3 py-2.5 sm:py-2 bg-white border border-[#E2DFD2] rounded-lg text-base sm:text-xs"
                 />
               </div>
 
               <div>
                 <label className="block font-semibold text-[#252923] mb-1">
-                  Intake Inspection Notes
+                  Intake Notes (Optional)
                 </label>
                 <textarea
                   rows={2}
                   value={receiptNotesInput}
                   onChange={(e) => setReceiptNotesInput(e.target.value)}
-                  className="w-full px-3 py-2.5 sm:py-2 bg-white border border-[#E2DFD2] rounded text-base sm:text-xs"
+                  className="w-full px-3 py-2.5 sm:py-2 bg-white border border-[#E2DFD2] rounded-lg text-base sm:text-xs"
                 />
               </div>
 
@@ -1240,15 +1797,15 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => setConfirmReceiptDonation(null)}
-                  className="min-h-[44px] sm:min-h-[38px] px-4 py-2 font-semibold text-[#50544C] hover:text-[#252923] rounded flex items-center justify-center cursor-pointer"
+                  className="min-h-[44px] sm:min-h-[38px] px-4 py-2 font-semibold text-[#50544C] hover:text-[#252923] rounded-lg flex items-center justify-center cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="min-h-[44px] sm:min-h-[38px] px-5 py-2 font-semibold text-white bg-emerald-800 hover:bg-emerald-900 rounded shadow-xs cursor-pointer flex items-center justify-center"
+                  className="min-h-[44px] sm:min-h-[38px] px-5 py-2 font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] rounded-lg cursor-pointer flex items-center justify-center"
                 >
-                  Confirm & Generate Impact Receipt
+                  Confirm &amp; Generate Receipt
                 </button>
               </div>
             </form>
@@ -1256,22 +1813,23 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
         </AccessibleModal>
       )}
 
-      {/* DISCREPANCY REPORTING MODAL */}
+      {/* REPORT ISSUE / DISCREPANCY MODAL */}
       {discrepancyDonation && (
         <AccessibleModal
           isOpen={Boolean(discrepancyDonation)}
           onClose={() => setDiscrepancyDonation(null)}
           aria-labelledby="discrepancy-title"
         >
-          <div className="bg-[#F7F6F0] rounded-xl max-w-lg w-full border border-[#E2DFD2] shadow-2xl p-4 sm:p-6 space-y-4 sm:space-y-5">
+          <div className="bg-[#F7F6F0] rounded-xl max-w-lg w-full border border-[#E2DFD2] shadow-2xl p-4 sm:p-6 space-y-4">
             <div className="flex items-start justify-between border-b border-[#E2DFD2] pb-3">
-              <div className="flex items-center gap-2 text-amber-800">
-                <AlertTriangle className="w-5 h-5 text-[#C77A54] shrink-0" />
+              <div className="flex items-center gap-2 text-[#183D2B]">
+                <AlertTriangle className="w-5 h-5 text-[#C77A54] shrink-0" aria-hidden="true" />
                 <h3 id="discrepancy-title" className="font-editorial text-lg sm:text-xl font-bold">
-                  Report Handover Discrepancy
+                  Report Delivery Issue
                 </h3>
               </div>
               <button
+                type="button"
                 onClick={() => setDiscrepancyDonation(null)}
                 aria-label="Close dialog"
                 className="text-[#50544C] hover:text-[#252923] p-1.5 min-w-[36px] min-h-[36px] flex items-center justify-center rounded focus-visible:ring-2 focus-visible:ring-[#183D2B] focus-visible:outline-none cursor-pointer"
@@ -1283,17 +1841,17 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
             <form onSubmit={handleSubmitDiscrepancy} className="space-y-4 text-xs">
               <div>
                 <label className="block font-semibold text-[#252923] mb-1">
-                  Discrepancy Classification *
+                  Issue Type *
                 </label>
                 <select
                   value={issueTypeInput}
                   onChange={(e) => setIssueTypeInput(e.target.value as any)}
-                  className="w-full px-3 py-2.5 sm:py-2 bg-white border border-[#E2DFD2] rounded text-base sm:text-xs"
+                  className="w-full px-3 py-2.5 sm:py-2 bg-white border border-[#E2DFD2] rounded-lg text-base sm:text-xs"
                 >
-                  <option value="quantity_mismatch">Quantity Mismatch (Actual weight differs from ledger)</option>
-                  <option value="damaged_food">Damaged Packaging / Contamination</option>
-                  <option value="safety_temp_breach">Thermal Breach (Food temperature unsafe on arrival)</option>
-                  <option value="packaging_breach">Unsealed or damaged container seals</option>
+                  <option value="quantity_mismatch">Quantity differs from listing</option>
+                  <option value="damaged_food">Damaged food or contamination</option>
+                  <option value="safety_temp_breach">Unsafe food temperature on arrival</option>
+                  <option value="packaging_breach">Broken or unsealed packaging</option>
                   <option value="facility_closed">Delivery timing discrepancy</option>
                 </select>
               </div>
@@ -1308,21 +1866,21 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
                   value={issueWeightInput}
                   onChange={(e) => setIssueWeightInput(e.target.value)}
                   placeholder="e.g. 18.5"
-                  className="w-full px-3 py-2.5 sm:py-2 bg-white border border-[#E2DFD2] rounded font-mono text-base sm:text-xs"
+                  className="w-full px-3 py-2.5 sm:py-2 bg-white border border-[#E2DFD2] rounded-lg font-mono text-base sm:text-xs"
                 />
               </div>
 
               <div>
                 <label className="block font-semibold text-[#252923] mb-1">
-                  Incident Details & Corrective Action Taken *
+                  Details *
                 </label>
                 <textarea
                   required
                   rows={3}
                   value={issueDetailsInput}
                   onChange={(e) => setIssueDetailsInput(e.target.value)}
-                  placeholder="Describe the discrepancy clearly for the quality assurance ledger..."
-                  className="w-full px-3 py-2.5 sm:py-2 bg-white border border-[#E2DFD2] rounded text-base sm:text-xs"
+                  placeholder="Describe what happened so it can be recorded in the audit log."
+                  className="w-full px-3 py-2.5 sm:py-2 bg-white border border-[#E2DFD2] rounded-lg text-base sm:text-xs"
                 />
               </div>
 
@@ -1330,19 +1888,151 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => setDiscrepancyDonation(null)}
-                  className="min-h-[44px] sm:min-h-[38px] px-4 py-2 font-semibold text-[#50544C] hover:text-[#252923] rounded flex items-center justify-center cursor-pointer"
+                  className="min-h-[44px] sm:min-h-[38px] px-4 py-2 font-semibold text-[#50544C] hover:text-[#252923] rounded-lg flex items-center justify-center cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="min-h-[44px] sm:min-h-[38px] px-5 py-2 font-semibold text-white bg-amber-800 hover:bg-amber-900 rounded shadow-xs cursor-pointer flex items-center justify-center"
+                  className="min-h-[44px] sm:min-h-[38px] px-5 py-2 font-semibold text-white bg-[#C77A54] hover:bg-[#b56a45] rounded-lg cursor-pointer flex items-center justify-center"
                 >
-                  Log Discrepancy in Audit Ledger
+                  Submit Issue Report
                 </button>
               </div>
             </form>
           </div>
+        </AccessibleModal>
+      )}
+
+      {/* REQUEST FOOD DEMAND MODAL (Separate from Reservations) */}
+      {showRequestFoodModal && (
+        <AccessibleModal
+          isOpen={showRequestFoodModal}
+          onClose={() => setShowRequestFoodModal(false)}
+          aria-labelledby="ngo-request-food-title"
+        >
+          <form
+            onSubmit={handleCreateDemandRequest}
+            className="bg-[#F7F6F0] rounded-xl max-w-md w-full border border-[#E2DFD2] shadow-2xl p-4 sm:p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between border-b border-[#E2DFD2] pb-3">
+              <div className="flex items-center gap-2 text-[#183D2B]">
+                <HeartHandshake className="w-5 h-5 text-[#C77A54] shrink-0" aria-hidden="true" />
+                <h3 id="ngo-request-food-title" className="font-editorial text-lg sm:text-xl font-bold">
+                  Request Food
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowRequestFoodModal(false)}
+                aria-label="Close request dialog"
+                className="text-[#50544C] hover:text-[#252923] p-1.5 min-w-[36px] min-h-[36px] flex items-center justify-center rounded focus-visible:ring-2 focus-visible:ring-[#183D2B] focus-visible:outline-none cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-xs text-[#50544C]">
+              Share your kitchen&apos;s ongoing food needs for Supply &amp; Demand planning. This does not create a reservation.
+            </p>
+
+            {requestFormError && (
+              <div role="alert" className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-900">
+                {requestFormError}
+              </div>
+            )}
+
+            <div className="space-y-3 bg-white p-4 rounded-lg border border-[#E2DFD2] text-xs">
+              <div>
+                <label className="block font-semibold text-[#252923] mb-1">
+                  Food Category Needed *
+                </label>
+                <select
+                  value={requestCategory}
+                  onChange={(e) => setRequestCategory(e.target.value as FoodCategory)}
+                  className="w-full px-3 py-2 text-base sm:text-xs bg-[#F7F6F0] border border-[#E2DFD2] rounded-lg"
+                >
+                  <option value="prepared_meals">Prepared Cooked Meals</option>
+                  <option value="bakery_grains">Bakery &amp; Grains</option>
+                  <option value="fresh_produce">Fresh Fruits &amp; Vegetables</option>
+                  <option value="dairy_chilled">Dairy &amp; Chilled</option>
+                  <option value="packaged_dry">Packaged Dry Staples</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-[#252923] mb-1">
+                  Daily Quantity Needed (kg) *
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  max="500"
+                  step="1"
+                  placeholder="Enter daily weight in kg"
+                  value={requestDailyKg}
+                  onChange={(e) => {
+                    setRequestDailyKg(e.target.value);
+                    if (requestFormError) setRequestFormError(null);
+                  }}
+                  className="w-full px-3 py-2 text-base sm:text-xs bg-[#F7F6F0] border border-[#E2DFD2] rounded-lg font-mono font-bold"
+                />
+                <p className="text-[11px] text-[#647C50] mt-1">
+                  {requestDailyKg.trim() !== '' && Number(requestDailyKg) > 0
+                    ? `Estimated portions: ~${Math.round(Number(requestDailyKg) / 0.35)} meals/day`
+                    : 'Enter weight to calculate estimated meal portions.'}
+                </p>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-[#252923] mb-1">
+                  Urgency *
+                </label>
+                <select
+                  value={requestUrgency}
+                  onChange={(e) => {
+                    setRequestUrgency(e.target.value as 'normal' | 'medium' | 'high' | '');
+                    if (requestFormError) setRequestFormError(null);
+                  }}
+                  className="w-full px-3 py-2 text-base sm:text-xs bg-[#F7F6F0] border border-[#E2DFD2] rounded-lg"
+                >
+                  <option value="">Select urgency</option>
+                  <option value="high">High (Immediate shortage)</option>
+                  <option value="medium">Medium (Planned meal service)</option>
+                  <option value="normal">Normal (Regular buffer)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-[#252923] mb-1">
+                  Notes (Optional)
+                </label>
+                <textarea
+                  rows={2}
+                  placeholder="e.g. Vegetarian meals needed for lunch service by 12:30 PM"
+                  value={requestNotes}
+                  onChange={(e) => setRequestNotes(e.target.value)}
+                  className="w-full px-3 py-2 text-base sm:text-xs bg-[#F7F6F0] border border-[#E2DFD2] rounded-lg"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 pt-2 border-t border-[#E2DFD2]">
+              <button
+                type="button"
+                onClick={() => setShowRequestFoodModal(false)}
+                className="min-h-[44px] sm:min-h-[38px] px-4 py-2 text-xs font-semibold text-[#50544C] hover:text-[#252923] rounded-lg flex items-center justify-center cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="min-h-[44px] sm:min-h-[38px] px-5 py-2 text-xs font-semibold text-white bg-[#183D2B] rounded-lg hover:bg-[#254F38] cursor-pointer flex items-center justify-center"
+              >
+                Post Request
+              </button>
+            </div>
+          </form>
         </AccessibleModal>
       )}
 
@@ -1353,24 +2043,25 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
           onClose={() => setReceiptDonation(null)}
           aria-labelledby="receipt-dialog-title"
         >
-          <div className="bg-[#F7F6F0] rounded-xl max-w-lg w-full border border-[#E2DFD2] shadow-2xl p-4 sm:p-6 space-y-4 sm:space-y-5">
+          <div className="bg-[#F7F6F0] rounded-xl max-w-lg w-full border border-[#E2DFD2] shadow-2xl p-4 sm:p-6 space-y-4">
             <div className="flex items-center justify-between border-b border-[#E2DFD2] pb-3">
               <div className="flex items-center gap-2">
-                <FileText className="w-5 h-5 text-[#183D2B]" />
+                <FileText className="w-5 h-5 text-[#183D2B]" aria-hidden="true" />
                 <h3 id="receipt-dialog-title" className="font-editorial text-lg sm:text-xl font-bold text-[#183D2B]">
-                  Verified Impact Certificate
+                  Verified Impact Receipt
                 </h3>
               </div>
               <button
+                type="button"
                 onClick={() => setReceiptDonation(null)}
-                aria-label="Close certificate"
+                aria-label="Close receipt"
                 className="text-[#50544C] hover:text-[#252923] p-1.5 min-w-[36px] min-h-[36px] flex items-center justify-center rounded focus-visible:ring-2 focus-visible:ring-[#183D2B] focus-visible:outline-none cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="bg-white p-3.5 sm:p-4 rounded border border-[#E2DFD2] space-y-3 text-xs">
+            <div className="bg-white p-4 rounded-lg border border-[#E2DFD2] space-y-3 text-xs">
               <div className="flex justify-between items-center text-[11px] text-[#647C50] font-mono">
                 <span>Receipt: {receiptDonation.impactReceipt.receiptId}</span>
                 <span>{new Date(receiptDonation.impactReceipt.deliveredAt).toLocaleDateString()}</span>
@@ -1378,37 +2069,44 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
 
               <div>
                 <p className="font-semibold text-sm text-[#183D2B]">{receiptDonation.foodName}</p>
-                <p className="text-[#50544C]">Donor Source: {receiptDonation.impactReceipt.donorName}</p>
-                <p className="text-[#50544C]">Recipient Kitchen: {receiptDonation.impactReceipt.ngoName}</p>
-                <p className="text-[#50544C]">Volunteer Transport: {receiptDonation.impactReceipt.volunteerName}</p>
+                <p className="text-[#50544C]">Donor: {receiptDonation.impactReceipt.donorName}</p>
+                <p className="text-[#50544C]">Recipient: {receiptDonation.impactReceipt.ngoName}</p>
+                <p className="text-[#50544C]">Volunteer: {receiptDonation.impactReceipt.volunteerName}</p>
               </div>
 
               <div className="grid grid-cols-3 gap-2 p-3 bg-[#E8EDE2] rounded text-center">
                 <div>
                   <p className="text-[10px] text-[#647C50]">Received</p>
-                  <p className="font-bold font-mono text-sm text-[#183D2B]">{receiptDonation.impactReceipt.deliveredKg} kg</p>
+                  <p className="font-bold font-mono text-sm text-[#183D2B]">
+                    {receiptDonation.impactReceipt.deliveredKg} kg
+                  </p>
                 </div>
                 <div>
                   <p className="text-[10px] text-[#647C50]">Portions Served</p>
-                  <p className="font-bold font-mono text-sm text-[#183D2B]">~{receiptDonation.impactReceipt.mealsProvided}</p>
+                  <p className="font-bold font-mono text-sm text-[#183D2B]">
+                    ~{receiptDonation.impactReceipt.mealsProvided}
+                  </p>
                 </div>
                 <div>
                   <p className="text-[10px] text-[#647C50]">CO₂e Prevented</p>
-                  <p className="font-bold font-mono text-sm text-[#183D2B]">{receiptDonation.impactReceipt.co2PreventedKg} kg</p>
+                  <p className="font-bold font-mono text-sm text-[#183D2B]">
+                    {receiptDonation.impactReceipt.co2PreventedKg} kg
+                  </p>
                 </div>
               </div>
 
               <p className="text-[10px] text-[#50544C] border-t border-[#E2DFD2] pt-2">
-                FSSAI redistribution citation: {receiptDonation.impactReceipt.fssaiRuleCitation}
+                Verification standard: {receiptDonation.impactReceipt.fssaiRuleCitation}
               </p>
             </div>
 
             <div className="flex justify-end pt-2">
               <button
+                type="button"
                 onClick={() => setReceiptDonation(null)}
-                className="w-full sm:w-auto min-h-[44px] sm:min-h-[38px] px-4 py-2 text-xs font-semibold text-white bg-[#183D2B] rounded hover:bg-[#254F38] cursor-pointer flex items-center justify-center"
+                className="w-full sm:w-auto min-h-[44px] sm:min-h-[38px] px-4 py-2 text-xs font-semibold text-white bg-[#183D2B] rounded-lg hover:bg-[#254F38] cursor-pointer flex items-center justify-center"
               >
-                Close Certificate
+                Close Receipt
               </button>
             </div>
           </div>
