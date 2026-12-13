@@ -33,9 +33,10 @@ const ViewFallback = () => (
   </div>
 );
 
-// Modals
+// Modals & Dedicated Auth Views
 import { FoodSafetyInspectorModal } from './components/safety/FoodSafetyInspectorModal';
-import { AuthModal } from './components/auth/AuthModal';
+import { LoginPage } from './components/auth/LoginPage';
+import { RegisterPage, RegistrableRole } from './components/auth/RegisterPage';
 
 interface ToastItem {
   id: string;
@@ -47,8 +48,7 @@ export default function App() {
   const [session, setSession] = useState(authService.getCurrentSession());
   const [currentView, setCurrentView] = useState<string>('landing');
   const [auditingDonation, setAuditingDonation] = useState<FoodDonation | null>(null);
-  const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [authModalInitialTab, setAuthModalInitialTab] = useState<'signin' | 'register'>('signin');
+  const [registerInitialRole, setRegisterInitialRole] = useState<RegistrableRole | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   // Subscribe to storage mutations so UI remains 100% reactive across all components
@@ -78,7 +78,7 @@ export default function App() {
   const handleNavigate = (view: string) => {
     if (isDonorView(view) && session.role !== 'donor') {
       if (session.role === 'public') {
-        handleOpenAuth('register');
+        handleOpenAuth('register', 'donor');
       } else {
         showToast('Switch to a Donor account to open the Donor Portal.', 'info');
         handleOpenAuth('signin');
@@ -87,7 +87,7 @@ export default function App() {
     }
     if (isNgoView(view) && session.role !== 'ngo') {
       if (session.role === 'public') {
-        handleOpenAuth('register');
+        handleOpenAuth('register', 'ngo');
       } else {
         showToast('Switch to an NGO account to open the NGO Portal.', 'info');
         handleOpenAuth('signin');
@@ -96,7 +96,7 @@ export default function App() {
     }
     if (isVolunteerView(view) && session.role !== 'volunteer') {
       if (session.role === 'public') {
-        handleOpenAuth('register');
+        handleOpenAuth('register', 'volunteer');
       } else {
         showToast('Switch to a Volunteer account to open the Volunteer Portal.', 'info');
         handleOpenAuth('signin');
@@ -118,14 +118,11 @@ export default function App() {
   // Route guard: ensure current view matches active session role
   useEffect(() => {
     if (isDonorView(currentView) && session.role !== 'donor') {
-      setCurrentView('landing');
-      handleOpenAuth('signin');
+      setCurrentView('login');
     } else if (isNgoView(currentView) && session.role !== 'ngo') {
-      setCurrentView('landing');
-      handleOpenAuth('signin');
+      setCurrentView('login');
     } else if (isVolunteerView(currentView) && session.role !== 'volunteer') {
-      setCurrentView('landing');
-      handleOpenAuth('signin');
+      setCurrentView('login');
     }
   }, [currentView, session.role]);
 
@@ -149,10 +146,24 @@ export default function App() {
     showToast('Signed out successfully.', 'info');
   };
 
-  const handleOpenAuth = (tab: 'signin' | 'register' = 'signin') => {
-    setAuthModalInitialTab(tab);
-    setAuthModalOpen(true);
+  const handleOpenAuth = (
+    tab: 'signin' | 'register' = 'signin',
+    preselectedRole?: RegistrableRole
+  ) => {
+    if (tab === 'signin') {
+      setCurrentView('login');
+    } else {
+      setRegisterInitialRole(preselectedRole ?? null);
+      setCurrentView('register');
+    }
+    window.scrollTo({ top: 0, behavior: 'auto' });
   };
+
+  useEffect(() => {
+    if (currentView === 'login' || currentView === 'register') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, [currentView]);
 
   const handleAuthenticated = (role: UserRole) => {
     if (role === 'donor') setCurrentView('donor_dashboard');
@@ -174,6 +185,7 @@ export default function App() {
   }, [currentView]);
 
   const showRoleSwitcher = Boolean(import.meta.env.DEV || import.meta.env.VITE_DEMO_MODE === 'true');
+  const isAuthView = currentView === 'login' || currentView === 'register';
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F7F6F0] text-[#252923]">
@@ -189,14 +201,16 @@ export default function App() {
       )}
 
       {/* 2. Primary 3-Zone Top Bar */}
-      <Navbar
-        currentView={currentView}
-        onNavigate={handleNavigate}
-        onOpenAuth={handleOpenAuth}
-        currentRole={session.role}
-        userName={session.profile?.fullName}
-        onSignOut={handleSignOut}
-      />
+      {!isAuthView && (
+        <Navbar
+          currentView={currentView}
+          onNavigate={handleNavigate}
+          onOpenAuth={handleOpenAuth}
+          currentRole={session.role}
+          userName={session.profile?.fullName}
+          onSignOut={handleSignOut}
+        />
+      )}
 
       {/* 3. Main View Port */}
       <main className="flex-1">
@@ -206,6 +220,26 @@ export default function App() {
               currentRole={session.role}
               onNavigate={handleNavigate}
               onOpenAuth={handleOpenAuth}
+            />
+          )}
+
+          {currentView === 'login' && (
+            <LoginPage
+              onBackHome={() => handleNavigate('landing')}
+              onGoToRegister={() => handleOpenAuth('register')}
+              onShowToast={showToast}
+              onAuthenticated={handleAuthenticated}
+            />
+          )}
+
+          {currentView === 'register' && (
+            <RegisterPage
+              key={registerInitialRole || 'role-select'}
+              initialRole={registerInitialRole}
+              onBackHome={() => handleNavigate('landing')}
+              onGoToLogin={() => handleOpenAuth('signin')}
+              onShowToast={showToast}
+              onAuthenticated={handleAuthenticated}
             />
           )}
 
@@ -283,27 +317,17 @@ export default function App() {
       </main>
 
       {/* 4. Footer */}
-      <Footer
-        onNavigate={handleNavigate}
-      />
+      {!isAuthView && (
+        <Footer
+          onNavigate={handleNavigate}
+        />
+      )}
 
       {/* Food Safety Audit Modal */}
       <FoodSafetyInspectorModal
         donation={auditingDonation}
         onClose={() => setAuditingDonation(null)}
       />
-
-      {/* Real Auth / Registration Modal */}
-      {authModalOpen && (
-        <AuthModal
-          key={authModalInitialTab}
-          isOpen={authModalOpen}
-          initialTab={authModalInitialTab}
-          onClose={() => setAuthModalOpen(false)}
-          onShowToast={showToast}
-          onAuthenticated={handleAuthenticated}
-        />
-      )}
 
       {/* Toast Notification Container */}
       <div

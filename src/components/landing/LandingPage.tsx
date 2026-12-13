@@ -7,7 +7,7 @@ import { UserRole } from '../../types';
 interface LandingPageProps {
   currentRole?: UserRole;
   onNavigate: (view: string) => void;
-  onOpenAuth: (tab?: 'signin' | 'register') => void;
+  onOpenAuth: (tab?: 'signin' | 'register', preselectedRole?: 'donor' | 'ngo' | 'volunteer') => void;
 }
 
 export const LandingPage: React.FC<LandingPageProps> = ({
@@ -27,6 +27,18 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     if (currentRole === 'donor') {
       onNavigate('donor_dashboard');
     } else {
+      onOpenAuth('register', 'donor');
+    }
+  };
+
+  const handleGetStartedClick = () => {
+    if (currentRole === 'donor') {
+      onNavigate('donor_dashboard');
+    } else if (currentRole === 'ngo') {
+      onNavigate('ngo_overview');
+    } else if (currentRole === 'volunteer') {
+      onNavigate('volunteer_dashboard');
+    } else {
       onOpenAuth('register');
     }
   };
@@ -35,7 +47,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     if (currentRole === targetRole) {
       onNavigate(targetView);
     } else {
-      onOpenAuth('register');
+      onOpenAuth('register', targetRole);
     }
   };
 
@@ -316,7 +328,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
           <button
             type="button"
-            onClick={handleDonateClick}
+            onClick={handleGetStartedClick}
             className="inline-flex items-center justify-center gap-2 px-6 py-2.5 text-sm font-semibold text-[#183D2B] bg-[#F7F6F0] hover:bg-white rounded-lg transition-colors min-h-[44px] shrink-0 cursor-pointer"
           >
             <span>Get Started</span>

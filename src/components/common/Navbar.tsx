@@ -5,7 +5,7 @@ import { UserRole } from '../../types';
 interface NavbarProps {
   currentView: string;
   onNavigate: (view: string) => void;
-  onOpenAuth: (initialTab?: 'signin' | 'register') => void;
+  onOpenAuth: (initialTab?: 'signin' | 'register', preselectedRole?: 'donor' | 'ngo' | 'volunteer') => void;
   currentRole: UserRole;
   userName?: string;
   onSignOut: () => void;

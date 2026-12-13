@@ -61,10 +61,14 @@ describe('Responsive & Mobile Compatibility Audit', () => {
     expect(content).toContain('p-2 sm:p-4');
   });
 
-  it('Requirement 9: Form inputs in modals avoid iOS zoom by sizing at 16px (text-base) on mobile', () => {
-    const authPath = path.join(rootDir, 'src/components/auth/AuthModal.tsx');
-    const authContent = fs.readFileSync(authPath, 'utf-8');
-    expect(authContent).toContain('text-base sm:text-');
+  it('Requirement 9: Form inputs in auth pages and dashboard modals avoid iOS zoom by sizing at 16px (text-base) on mobile', () => {
+    const loginPath = path.join(rootDir, 'src/components/auth/LoginPage.tsx');
+    const loginContent = fs.readFileSync(loginPath, 'utf-8');
+    expect(loginContent).toContain('text-base sm:text-');
+
+    const registerPath = path.join(rootDir, 'src/components/auth/RegisterPage.tsx');
+    const registerContent = fs.readFileSync(registerPath, 'utf-8');
+    expect(registerContent).toContain('text-base sm:text-');
 
     const donorPath = path.join(rootDir, 'src/components/donor/DonorDashboard.tsx');
     const donorContent = fs.readFileSync(donorPath, 'utf-8');
