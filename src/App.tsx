@@ -14,6 +14,7 @@ import { Navbar } from './components/common/Navbar';
 import { Footer } from './components/common/Footer';
 import { DashboardLayout, DashboardNavItem } from './components/common/DashboardLayout';
 import { donationService } from './services/donationService';
+import { volunteerService } from './services/volunteerService';
 import {
   LayoutDashboard,
   Package,
@@ -22,6 +23,7 @@ import {
   ShieldCheck,
   Leaf,
   Compass,
+  Truck,
 } from 'lucide-react';
 
 // Views
@@ -223,6 +225,11 @@ export default function App() {
     !isAuthView &&
     (isNgoView(currentView) || ['intelligence', 'safety', 'impact'].includes(currentView));
 
+  const isVolunteerWorkspace =
+    session.role === 'volunteer' &&
+    !isAuthView &&
+    (isVolunteerView(currentView) || ['safety', 'impact'].includes(currentView));
+
   const donorActiveCount =
     isDonorWorkspace && session.profile?.id
       ? donationService
@@ -275,6 +282,20 @@ export default function App() {
     { id: 'ngo_reservations', label: 'My Claims', icon: Package, badge: ngoActiveClaimsCount },
     { id: 'ngo_history', label: 'Food History', icon: History },
     { id: 'intelligence', label: 'Supply & Demand', icon: BarChart3, section: 'secondary' },
+    { id: 'safety', label: 'Food Safety', icon: ShieldCheck, section: 'secondary' },
+    { id: 'impact', label: 'Our Impact', icon: Leaf, section: 'secondary' },
+  ];
+
+  const volunteerActiveCount =
+    isVolunteerWorkspace && session.profile?.id
+      ? volunteerService.getMyAssignments(session.profile.id).length
+      : 0;
+
+  const volunteerNavItems: DashboardNavItem[] = [
+    { id: 'volunteer_dashboard', label: 'Overview', icon: LayoutDashboard },
+    { id: 'volunteer_available', label: 'Find Deliveries', icon: Compass },
+    { id: 'volunteer_active', label: 'My Deliveries', icon: Truck, badge: volunteerActiveCount },
+    { id: 'volunteer_history', label: 'Delivery History', icon: History },
     { id: 'safety', label: 'Food Safety', icon: ShieldCheck, section: 'secondary' },
     { id: 'impact', label: 'Our Impact', icon: Leaf, section: 'secondary' },
   ];
@@ -397,7 +418,7 @@ export default function App() {
         />
       )}
 
-      {/* 2 & 3. Donor / NGO Workspace Shell OR Legacy Shell (Public, Volunteer) */}
+      {/* 2 & 3. Donor / NGO / Volunteer Workspace Shell OR Public Shell */}
       {isDonorWorkspace ? (
         <DashboardLayout
           portalLabel="Donor Portal"
@@ -425,6 +446,21 @@ export default function App() {
           activeNavId={currentView === 'ngo_deliveries' ? 'ngo_reservations' : currentView}
           onSelectNav={handleNavigate}
           onLogoClick={() => handleNavigate('ngo_overview')}
+          onSignOut={handleSignOut}
+        >
+          {renderWorkspaceContent()}
+        </DashboardLayout>
+      ) : isVolunteerWorkspace ? (
+        <DashboardLayout
+          portalLabel="Volunteer Portal"
+          role={session.role}
+          userName={session.profile?.fullName}
+          organizationName={session.profile?.organizationName}
+          verified={session.profile?.verified}
+          navItems={volunteerNavItems}
+          activeNavId={currentView}
+          onSelectNav={handleNavigate}
+          onLogoClick={() => handleNavigate('volunteer_dashboard')}
           onSignOut={handleSignOut}
         >
           {renderWorkspaceContent()}

@@ -94,6 +94,36 @@ export class LocalStorageDeliveryRepository implements IDeliveryRepository {
       return { success: false, error: 'Task is already assigned to a delivery courier.' };
     }
 
+    if (item.discrepancyReport) {
+      return {
+        success: false,
+        error: 'Cannot accept delivery while an issue or dispute is unresolved.',
+      };
+    }
+
+    if (
+      item.safety.assessmentOutcome === 'REJECTED' ||
+      item.safety.complianceStatus === 'rejected_unsafe'
+    ) {
+      return {
+        success: false,
+        error: 'Cannot accept delivery: safety check flagged this batch as unsuitable for dispatch.',
+      };
+    }
+
+    const nowMs = Date.now();
+    const holdingDeadlineMs = new Date(item.safety.safeConsumeUntil).getTime();
+    const pickupEndMs = new Date(item.pickupWindowEnd).getTime();
+    if (
+      (!Number.isNaN(holdingDeadlineMs) && holdingDeadlineMs <= nowMs) ||
+      (!Number.isNaN(pickupEndMs) && pickupEndMs <= nowMs)
+    ) {
+      return {
+        success: false,
+        error: 'Cannot accept delivery: pickup window or calculated holding deadline has expired.',
+      };
+    }
+
     const transitionCheck = LifecycleManager.validateTransition(item.status, 'assigned');
     if (!transitionCheck.allowed) {
       return { success: false, error: transitionCheck.error };

@@ -8,6 +8,7 @@ import { AccessibleModal } from '../common/AccessibleModal';
 import { DeliveryStepper } from '../delivery/DeliveryStepper';
 import { CountUp } from '../common/motion/CountUp';
 import { EmptyState } from '../common/EmptyState';
+import { formatIndianDate, formatReceiptReference } from '../../utils/receiptFormat';
 import {
   AlertCircle,
   AlertTriangle,
@@ -2063,8 +2064,8 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
 
             <div className="bg-white p-4 rounded-lg border border-[#E2DFD2] space-y-3 text-xs">
               <div className="flex justify-between items-center text-[11px] text-[#647C50] font-mono">
-                <span>Receipt: {receiptDonation.impactReceipt.receiptId}</span>
-                <span>{new Date(receiptDonation.impactReceipt.deliveredAt).toLocaleDateString()}</span>
+                <span>Receipt Ref: {formatReceiptReference(receiptDonation.impactReceipt.receiptId)}</span>
+                <span>{formatIndianDate(receiptDonation.impactReceipt.deliveredAt)}</span>
               </div>
 
               <div>
@@ -2076,19 +2077,19 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
 
               <div className="grid grid-cols-3 gap-2 p-3 bg-[#E8EDE2] rounded text-center">
                 <div>
-                  <p className="text-[10px] text-[#647C50]">Received</p>
+                  <p className="text-[10px] text-[#647C50]">Verified Received</p>
                   <p className="font-bold font-mono text-sm text-[#183D2B]">
                     {receiptDonation.impactReceipt.deliveredKg} kg
                   </p>
                 </div>
                 <div>
-                  <p className="text-[10px] text-[#647C50]">Portions Served</p>
+                  <p className="text-[10px] text-[#647C50]">Estimated Meal Portions</p>
                   <p className="font-bold font-mono text-sm text-[#183D2B]">
                     ~{receiptDonation.impactReceipt.mealsProvided}
                   </p>
                 </div>
                 <div>
-                  <p className="text-[10px] text-[#647C50]">CO₂e Prevented</p>
+                  <p className="text-[10px] text-[#647C50]">Estimated CO₂e Avoided</p>
                   <p className="font-bold font-mono text-sm text-[#183D2B]">
                     {receiptDonation.impactReceipt.co2PreventedKg} kg
                   </p>
@@ -2096,7 +2097,7 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
               </div>
 
               <p className="text-[10px] text-[#50544C] border-t border-[#E2DFD2] pt-2">
-                Verification standard: {receiptDonation.impactReceipt.fssaiRuleCitation}
+                Confirms food handover weight only — not an official food safety certification. Reference: {receiptDonation.impactReceipt.fssaiRuleCitation}
               </p>
             </div>
 

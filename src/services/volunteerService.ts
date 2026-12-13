@@ -8,6 +8,7 @@
 import { DonationStatus, FoodDonation, VolunteerTask } from '../types';
 import { deliveryRepository, donationRepository, auditEventRepository } from '../repositories';
 import { LifecycleManager } from './lifecycleManager';
+import { DOCUMENTED_SAFETY_THRESHOLDS } from './fssaiSafetyRules';
 
 // Haversine distance calculator in kilometers
 export function calculateDistanceKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
@@ -116,9 +117,68 @@ export class VolunteerService {
     donationId: string,
     volunteerId: string,
     volunteerName: string,
-    confirmedKg?: number
+    confirmedKg?: number,
+    options?: {
+      pickupTempCelsius?: number;
+      notes?: string;
+    }
   ): { success: boolean; error?: string } {
-    const res = deliveryRepository.confirmPickup(donationId, volunteerId, volunteerName, confirmedKg || 0);
+    if (confirmedKg !== undefined && (Number.isNaN(confirmedKg) || confirmedKg < 0)) {
+      return { success: false, error: 'Enter a valid verified pickup weight in kilograms.' };
+    }
+
+    const existing = donationRepository.findById(donationId);
+    if (!existing) {
+      return { success: false, error: 'Task not found.' };
+    }
+
+    if (
+      existing.safety.assessmentOutcome === 'REJECTED' ||
+      existing.safety.complianceStatus === 'rejected_unsafe'
+    ) {
+      return {
+        success: false,
+        error: 'Pickup blocked: batch safety evaluation did not pass. Report a failed pickup instead.',
+      };
+    }
+
+    const holdingDeadlineMs = new Date(existing.safety.safeConsumeUntil).getTime();
+    if (!Number.isNaN(holdingDeadlineMs) && holdingDeadlineMs <= Date.now()) {
+      return {
+        success: false,
+        error: 'Pickup blocked: calculated holding deadline has expired. Report a failed pickup instead.',
+      };
+    }
+
+    const measuredTemp = options?.pickupTempCelsius;
+    if (measuredTemp !== undefined && !Number.isNaN(measuredTemp)) {
+      if (
+        existing.safety.storageCondition === 'hot_held' &&
+        measuredTemp < DOCUMENTED_SAFETY_THRESHOLDS.minHotHoldingTempC.value
+      ) {
+        return {
+          success: false,
+          error: `Pickup blocked: hot-held temperature (${measuredTemp}°C) is below the ${DOCUMENTED_SAFETY_THRESHOLDS.minHotHoldingTempC.value}°C limit. Report a failed pickup.`,
+        };
+      }
+      if (
+        existing.safety.storageCondition === 'refrigerated' &&
+        measuredTemp > DOCUMENTED_SAFETY_THRESHOLDS.maxColdHoldingTempC.value
+      ) {
+        return {
+          success: false,
+          error: `Pickup blocked: chilled temperature (${measuredTemp}°C) exceeds the ${DOCUMENTED_SAFETY_THRESHOLDS.maxColdHoldingTempC.value}°C limit. Report a failed pickup.`,
+        };
+      }
+    }
+
+    const res = deliveryRepository.confirmPickup(
+      donationId,
+      volunteerId,
+      volunteerName,
+      confirmedKg || 0,
+      options?.notes
+    );
     if (!res.success || !res.donation) {
       return { success: false, error: res.error };
     }
@@ -130,8 +190,16 @@ export class VolunteerService {
       actorName: volunteerName,
       actorRole: 'volunteer',
       eventType: 'pickup_confirmed',
-      metadata: { pickupConfirmedKg: res.donation.quantity.pickupConfirmedKg },
-      note: `Food pickup confirmed: ${res.donation.quantity.pickupConfirmedKg} kg loaded.`,
+      metadata: {
+        pickupConfirmedKg: res.donation.quantity.pickupConfirmedKg,
+        ...(measuredTemp !== undefined && !Number.isNaN(measuredTemp)
+          ? { pickupTempCelsius: measuredTemp }
+          : {}),
+      },
+      note:
+        measuredTemp !== undefined && !Number.isNaN(measuredTemp)
+          ? `Food pickup confirmed: ${res.donation.quantity.pickupConfirmedKg} kg loaded (pickup temp: ${measuredTemp}°C).`
+          : `Food pickup confirmed: ${res.donation.quantity.pickupConfirmedKg} kg loaded.`,
     });
 
     return { success: true };

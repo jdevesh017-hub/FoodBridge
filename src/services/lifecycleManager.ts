@@ -20,7 +20,7 @@ export const VALID_LIFECYCLE_TRANSITIONS: Record<DonationStatus, DonationStatus[
   delivered: [], // Terminal verified state
   cancelled_by_donor: [], // Terminal cancelled state
   cancelled_by_ngo: ['available'], // Released back to available discovery pool
-  volunteer_cancelled: ['reserved'], // Released back to volunteer task dispatch pool
+  volunteer_cancelled: ['reserved', 'assigned'], // Released back to volunteer task dispatch pool or directly reassigned
   pickup_failed: ['available', 'cancelled_by_donor'], // Can be re-listed after packaging adjustment or cancelled
   delivery_issue: ['disputed', 'delivered'], // Pending dispute or final sign-off
   disputed: ['delivered', 'cancelled_by_donor'], // Discrepancy resolved or cancelled
