@@ -2,6 +2,7 @@ import { DiscrepancyReport, FoodDonation } from '../../types';
 import { IDeliveryRepository } from '../types';
 import { storageAdapter } from '../../services/storageAdapter';
 import { LifecycleManager } from '../../services/lifecycleManager';
+import { estimateCo2eFromKg, estimateMealsFromKg } from '../../services/impactService';
 
 // Haversine distance helper
 function calculateDistanceKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
@@ -365,7 +366,7 @@ export class LocalStorageDeliveryRepository implements IDeliveryRepository {
     item.status = 'delivered';
     item.quantity.deliveredKg = params.receivedKg;
     item.quantity.discrepancyKg = discrepancyKg;
-    const mealsProvided = Math.round(params.receivedKg / 0.35);
+    const mealsProvided = estimateMealsFromKg(params.receivedKg);
 
     const nowIso = new Date().toISOString();
     item.impactReceipt = {
@@ -380,7 +381,7 @@ export class LocalStorageDeliveryRepository implements IDeliveryRepository {
       pickupConfirmedKg: item.quantity.pickupConfirmedKg || item.quantity.donorEstimatedKg,
       deliveredKg: params.receivedKg,
       mealsProvided,
-      co2PreventedKg: Math.round(params.receivedKg * 2.5 * 10) / 10,
+      co2PreventedKg: estimateCo2eFromKg(params.receivedKg),
       fssaiRuleCitation: item.safety.fssaiRuleCitation,
     };
 

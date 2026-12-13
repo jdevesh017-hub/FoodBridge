@@ -78,3 +78,42 @@
   animation: tabFadeSlide 180ms cubic-bezier(0.16, 1, 0.3, 1);
   will-change: opacity, transform;
 }
+
+/* Clean modal receipt printing on one A4 page without disturbing dashboard styles */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+
+  body.fb-printing-receipt * {
+    visibility: hidden;
+  }
+
+  body.fb-printing-receipt .fb-receipt-printable,
+  body.fb-printing-receipt .fb-receipt-printable * {
+    visibility: visible;
+  }
+
+  body.fb-printing-receipt .fb-receipt-printable {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    width: 100%;
+    max-width: 100% !important;
+    max-height: none !important;
+    overflow: visible !important;
+    background: #FFFFFF !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  body.fb-printing-receipt .fb-receipt-no-print {
+    display: none !important;
+  }
+}

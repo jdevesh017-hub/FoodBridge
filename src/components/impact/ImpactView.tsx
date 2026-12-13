@@ -1,176 +1,416 @@
 import React, { useState } from 'react';
-import { impactService } from '../../services/impactService';
-import { ShieldCheck, Leaf, HeartHandshake, Building2, Truck, RefreshCw, Award } from 'lucide-react';
-import { CountUp } from '../common/motion/CountUp';
+import {
+  Award,
+  Building2,
+  ChevronDown,
+  ChevronUp,
+  HeartHandshake,
+  Leaf,
+  ShieldCheck,
+  Truck,
+} from 'lucide-react';
+import {
+  CO2E_ILLUSTRATIVE_FACTOR,
+  MEAL_PORTION_KG,
+  estimateCo2eFromKg,
+  estimateMealsFromKg,
+  impactService,
+} from '../../services/impactService';
+import { formatKg } from '../../services/analyticsService';
+import { UserProfile, UserRole } from '../../types';
+import { EmptyState } from '../common/EmptyState';
 
-export const ImpactView: React.FC = () => {
-  const [viewMode, setViewMode] = useState<'combined' | 'session_only'>('combined');
+interface ImpactViewProps {
+  currentUser?: UserProfile | null;
+  currentRole?: UserRole;
+  onNavigate?: (view: string) => void;
+}
+
+type ImpactSourceFilter = 'combined' | 'demo' | 'live';
+
+export const ImpactView: React.FC<ImpactViewProps> = ({
+  currentUser = null,
+  currentRole = 'public',
+  onNavigate,
+}) => {
+  const [sourceFilter, setSourceFilter] = useState<ImpactSourceFilter>('combined');
+  const [methodologyOpen, setMethodologyOpen] = useState(false);
+
   const summary = impactService.getCombinedImpactSummary();
   const demo = summary.demoBaseline;
-  const session = summary.sessionVerified;
+  const live = summary.sessionVerified;
 
-  const activeStats = viewMode === 'session_only' ? session : {
-    totalSurplusKgDiverted: summary.totalCombinedKg,
-    totalMealsRedistributed: summary.totalCombinedMeals,
-    completedRescuesCount: demo.completedRescuesCount + session.completedRescuesCount,
-    participatingDonorsCount: demo.participatingDonorsCount + session.participatingDonorsCount,
-    participatingNgosCount: demo.participatingNgosCount + session.participatingNgosCount,
-    activeVolunteersCount: demo.activeVolunteersCount + session.activeVolunteersCount,
-    co2EquivalentPreventedKg: Math.round((summary.totalCombinedKg * 2.5) * 10) / 10,
-  };
+  const isAuthenticated =
+    Boolean(currentUser) &&
+    (currentRole === 'donor' || currentRole === 'ngo' || currentRole === 'volunteer');
+
+  const accountSummary =
+    isAuthenticated && currentUser
+      ? impactService.getAccountContributionSummary(currentUser)
+      : null;
+
+  const activeStats =
+    sourceFilter === 'demo'
+      ? demo
+      : sourceFilter === 'live'
+      ? live
+      : {
+          totalSurplusKgDiverted: summary.totalCombinedKg,
+          totalMealsRedistributed: summary.totalCombinedMeals,
+          completedRescuesCount: summary.totalCombinedDeliveries,
+          participatingDonorsCount:
+            demo.participatingDonorsCount + live.participatingDonorsCount,
+          participatingNgosCount: demo.participatingNgosCount + live.participatingNgosCount,
+          activeVolunteersCount: demo.activeVolunteersCount + live.activeVolunteersCount,
+          co2EquivalentPreventedKg: summary.totalCombinedCo2eKg,
+        };
+
+  const filteredAccountMetrics = accountSummary
+    ? sourceFilter === 'demo'
+      ? {
+          kg: accountSummary.demoKg,
+          meals: estimateMealsFromKg(accountSummary.demoKg),
+          co2eKg: estimateCo2eFromKg(accountSummary.demoKg),
+          deliveries: accountSummary.demoDeliveriesCount,
+        }
+      : sourceFilter === 'live'
+      ? {
+          kg: accountSummary.liveKg,
+          meals: estimateMealsFromKg(accountSummary.liveKg),
+          co2eKg: estimateCo2eFromKg(accountSummary.liveKg),
+          deliveries: accountSummary.liveDeliveriesCount,
+        }
+      : {
+          kg: accountSummary.totalKg,
+          meals: accountSummary.estimatedMeals,
+          co2eKg: accountSummary.estimatedCo2eKg,
+          deliveries: accountSummary.completedDeliveriesCount,
+        }
+    : null;
+
+  const isLiveEmpty = sourceFilter === 'live' && live.completedRescuesCount === 0;
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-12">
-      {/* Editorial Header */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#E2DFD2] pb-6">
-        <div>
-          <span className="text-xs font-semibold tracking-wider uppercase text-[#647C50]">
-            Verified Environmental & Social Accounting
-          </span>
-          <h1 className="font-editorial text-3xl sm:text-4xl lg:text-5xl font-bold text-[#183D2B] mt-1">
-            Small actions. Measurable change.
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
+      {/* Header matching completed dashboards */}
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#E2DFD2] pb-5">
+        <div className="space-y-1">
+          <h1 className="font-editorial text-2xl sm:text-3xl font-bold text-[#183D2B]">
+            Our Impact
           </h1>
-          <p className="text-sm sm:text-base text-[#50544C] max-w-2xl mt-2 leading-relaxed">
-            FoodBridge measures physical weight and delivery verification to produce an immutable record of diverted
-            landfill emissions and community meal access.
+          <p className="text-sm text-[#50544C] max-w-2xl">
+            Platform-wide surplus redistribution totals from NGO-confirmed completed deliveries,
+            with clear separation between demonstration pilot records and live session records.
           </p>
         </div>
 
-        {/* Data Separation Toggle */}
-        <div className="bg-white p-1 rounded border border-[#E2DFD2] flex flex-col sm:flex-row items-stretch sm:items-center gap-1 text-xs self-start md:self-auto w-full sm:w-auto shadow-2xs">
-          <button
-            onClick={() => setViewMode('combined')}
-            className={`px-3 py-2 sm:py-1.5 rounded font-medium transition-colors text-center min-h-[36px] cursor-pointer ${
-              viewMode === 'combined' ? 'bg-[#183D2B] text-white shadow-xs' : 'text-[#50544C] hover:text-[#252923]'
-            }`}
-          >
-            All Pilot Records
-          </button>
-          <button
-            onClick={() => setViewMode('session_only')}
-            className={`px-3 py-2 sm:py-1.5 rounded font-medium transition-colors text-center min-h-[36px] cursor-pointer ${
-              viewMode === 'session_only' ? 'bg-[#183D2B] text-white shadow-xs' : 'text-[#50544C] hover:text-[#252923]'
-            }`}
-          >
-            Active Session Only ({session.completedRescuesCount})
-          </button>
+        {/* Clear Demo Data / Live Records / Combined Filters */}
+        <div
+          role="group"
+          aria-label="Impact data source filter"
+          className="inline-flex flex-wrap items-center gap-1 bg-[#E8EDE2] p-1 rounded-lg text-xs self-start md:self-auto w-fit max-w-full"
+        >
+          {(
+            [
+              { id: 'combined', label: 'Combined' },
+              { id: 'demo', label: 'Demo Data' },
+              { id: 'live', label: `Live Records (${live.completedRescuesCount})` },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => setSourceFilter(opt.id)}
+              aria-pressed={sourceFilter === opt.id}
+              className={`px-3 py-1.5 rounded-md font-semibold transition-colors whitespace-nowrap min-h-[36px] cursor-pointer ${
+                sourceFilter === opt.id
+                  ? 'bg-white text-[#183D2B]'
+                  : 'text-[#50544C] hover:text-[#252923]'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
         </div>
       </div>
 
-      {/* Main KPI Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-        <div className="bg-white p-6 rounded-xl border border-[#E2DFD2] shadow-xs space-y-2">
-          <div className="flex items-center justify-between text-xs text-[#647C50]">
-            <span>Surplus Rescued</span>
-            <Leaf className="w-4 h-4 text-[#183D2B]" />
-          </div>
-          <p className="font-editorial text-4xl font-bold text-[#183D2B] tabular-nums">
-            <CountUp end={activeStats.totalSurplusKgDiverted} />{' '}
-            <span className="text-base font-sans font-normal text-[#50544C]">kg</span>
-          </p>
-          <p className="text-xs text-[#50544C]">Physically weighed and signed off</p>
+      {/* Explicit Scope + Source Disclosure Banner */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#50544C]">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-block px-2 py-0.5 rounded bg-[#E8EDE2] text-[#183D2B] font-semibold text-[11px]">
+            {sourceFilter === 'demo'
+              ? 'Demo Data'
+              : sourceFilter === 'live'
+              ? 'Live Records'
+              : 'Platform-Wide · Combined Breakdown'}
+          </span>
+          {sourceFilter === 'combined' && (
+            <span>
+              Includes {formatKg(demo.totalSurplusKgDiverted)} kg from demonstration pilot records
+              and {formatKg(live.totalSurplusKgDiverted)} kg from live NGO-confirmed deliveries.
+            </span>
+          )}
+          {sourceFilter === 'demo' && (
+            <span>Showing illustrative pilot baseline records only (excluded from live records).</span>
+          )}
+          {sourceFilter === 'live' && (
+            <span>Showing NGO-confirmed completed deliveries created in this browser session.</span>
+          )}
         </div>
-
-        <div className="bg-white p-6 rounded-xl border border-[#E2DFD2] shadow-xs space-y-2">
-          <div className="flex items-center justify-between text-xs text-[#647C50]">
-            <span>Meals Provided</span>
-            <HeartHandshake className="w-4 h-4 text-[#C77A54]" />
-          </div>
-          <p className="font-editorial text-4xl font-bold text-[#183D2B] tabular-nums">
-            <CountUp end={activeStats.totalMealsRedistributed} />
-          </p>
-          <p className="text-xs text-[#50544C]">At standard 350g meal portions</p>
-        </div>
-
-        <div className="bg-white p-6 rounded-xl border border-[#E2DFD2] shadow-xs space-y-2">
-          <div className="flex items-center justify-between text-xs text-[#647C50]">
-            <span>CO₂e Abatement</span>
-            <ShieldCheck className="w-4 h-4 text-[#647C50]" />
-          </div>
-          <p className="font-editorial text-4xl font-bold text-[#183D2B] tabular-nums">
-            <CountUp end={Math.round(activeStats.co2EquivalentPreventedKg)} />{' '}
-            <span className="text-base font-sans font-normal text-[#50544C]">kg</span>
-          </p>
-          <p className="text-xs text-[#50544C]">Estimated emissions prevented</p>
-        </div>
-
-        <div className="bg-white p-6 rounded-xl border border-[#E2DFD2] shadow-xs space-y-2">
-          <div className="flex items-center justify-between text-xs text-[#647C50]">
-            <span>Verified Missions</span>
-            <Award className="w-4 h-4 text-[#C77A54]" />
-          </div>
-          <p className="font-editorial text-4xl font-bold text-[#183D2B] tabular-nums">
-            <CountUp end={activeStats.completedRescuesCount} />
-          </p>
-          <p className="text-xs text-[#50544C]">Zero reported spoilage</p>
-        </div>
+        <span className="text-[11px]">Scope: Platform-wide aggregate</span>
       </div>
 
-      {/* Network Distribution Metrics */}
-      <div className="bg-[#E8EDE2] p-8 rounded-2xl border border-[#D3DECD] grid grid-cols-1 md:grid-cols-3 gap-6 text-[#183D2B]">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#647C50]">
-            <Building2 className="w-4 h-4 text-[#183D2B]" />
-            <span>Participating Donors</span>
+      {/* Live Empty State OR Four Primary Impact Metric Cards */}
+      {isLiveEmpty ? (
+        <EmptyState
+          variant="donor-history"
+          compact
+          title="No live completed deliveries yet"
+          description="Live platform impact updates automatically once a delivery is confirmed as received by an NGO. Cancelled, pending, and unresolved disputed deliveries are excluded."
+          actionText={
+            onNavigate && currentRole === 'donor'
+              ? 'Donate Food'
+              : onNavigate && currentRole === 'ngo'
+              ? 'Discover Food'
+              : onNavigate && currentRole === 'volunteer'
+              ? 'Find Deliveries'
+              : undefined
+          }
+          onAction={
+            onNavigate && currentRole === 'donor'
+              ? () => onNavigate('donor_create')
+              : onNavigate && currentRole === 'ngo'
+              ? () => onNavigate('ngo_discover')
+              : onNavigate && currentRole === 'volunteer'
+              ? () => onNavigate('volunteer_available')
+              : undefined
+          }
+        />
+      ) : (
+        <section aria-label="Platform impact metrics" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="bg-white p-5 rounded-xl border border-[#E2DFD2] space-y-1.5">
+            <div className="flex items-center justify-between text-xs text-[#647C50]">
+              <span>Food Saved (kg)</span>
+              <Leaf className="w-4 h-4 text-[#183D2B]" aria-hidden="true" />
+            </div>
+            <p className="font-editorial text-3xl font-bold text-[#183D2B] tabular-nums">
+              {formatKg(activeStats.totalSurplusKgDiverted)}{' '}
+              <span className="text-base font-sans font-normal text-[#50544C]">kg</span>
+            </p>
+            <p className="text-xs text-[#50544C]">Confirmed delivered food weight</p>
           </div>
-          <p className="font-editorial text-3xl font-bold tabular-nums">
-            <CountUp end={activeStats.participatingDonorsCount} /> Commercial Facilities
-          </p>
-          <p className="text-xs text-[#50544C]">Hotels, bakeries, corporate & college canteens</p>
-        </div>
 
-        <div className="space-y-1">
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#647C50]">
-            <HeartHandshake className="w-4 h-4 text-[#C77A54]" />
-            <span>Community Recipient NGOs</span>
-          </div>
-          <p className="font-editorial text-3xl font-bold tabular-nums">
-            <CountUp end={activeStats.participatingNgosCount} /> Verified Shelters
-          </p>
-          <p className="text-xs text-[#50544C]">Elderly dining rooms, day shelters, and youth pantries</p>
-        </div>
-
-        <div className="space-y-1">
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#647C50]">
-            <Truck className="w-4 h-4 text-[#647C50]" />
-            <span>Active Dispatch Couriers</span>
-          </div>
-          <p className="font-editorial text-3xl font-bold tabular-nums">
-            <CountUp end={activeStats.activeVolunteersCount} /> Volunteer Drivers
-          </p>
-          <p className="text-xs text-[#50544C]">Equipped with insulated thermal containers</p>
-        </div>
-      </div>
-
-      {/* Transparent Methodology */}
-      <div className="bg-white rounded-xl border border-[#E2DFD2] p-6 space-y-4 text-xs text-[#50544C]">
-        <h3 className="font-editorial text-lg font-bold text-[#183D2B]">
-          Impact Accounting Principles & Methodology
-        </h3>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 pt-2">
-          <div className="space-y-1">
-            <p className="font-semibold text-[#252923]">1. Verified Delivery Handover Only</p>
-            <p className="leading-relaxed">
-              Donations only enter impact calculations after both the volunteer courier and recipient NGO sign off on the
-              delivery status. Uncollected or cancelled lots are excluded.
+          <div className="bg-white p-5 rounded-xl border border-[#E2DFD2] space-y-1.5">
+            <div className="flex items-center justify-between text-xs text-[#647C50]">
+              <span>Estimated Meals</span>
+              <HeartHandshake className="w-4 h-4 text-[#C77A54]" aria-hidden="true" />
+            </div>
+            <p className="font-editorial text-3xl font-bold text-[#183D2B] tabular-nums">
+              ~{activeStats.totalMealsRedistributed.toLocaleString('en-IN')}
+            </p>
+            <p className="text-xs text-[#50544C]">
+              Illustrative estimate at {Math.round(MEAL_PORTION_KG * 1000)} g/portion (not
+              confirmed meals consumed)
             </p>
           </div>
-          <div className="space-y-1">
-            <p className="font-semibold text-[#252923]">2. Conservative Portion Equivalents</p>
-            <p className="leading-relaxed">
-              Meal counts are calculated at 350 grams per portion, aligning with World Food Programme and FSSAI dietary
-              guidance for wholesome adult nutrition.
+
+          <div className="bg-white p-5 rounded-xl border border-[#E2DFD2] space-y-1.5">
+            <div className="flex items-center justify-between text-xs text-[#647C50]">
+              <span>Estimated CO₂e Avoided (kg)</span>
+              <ShieldCheck className="w-4 h-4 text-[#647C50]" aria-hidden="true" />
+            </div>
+            <p className="font-editorial text-3xl font-bold text-[#183D2B] tabular-nums">
+              {formatKg(activeStats.co2EquivalentPreventedKg)}{' '}
+              <span className="text-base font-sans font-normal text-[#50544C]">kg</span>
+            </p>
+            <p className="text-xs text-[#50544C]">
+              Illustrative {CO2E_ILLUSTRATIVE_FACTOR} kg/kg estimate (not measured emissions)
             </p>
           </div>
-          <div className="space-y-1">
-            <p className="font-semibold text-[#252923]">3. Greenhouse Gas Abatement Factor</p>
-            <p className="leading-relaxed">
-              Applying the internationally recognized FAO factor of 2.5 kg CO₂-equivalent prevented for each kilogram of
-              edible surplus kept out of municipal anaerobic decomposition.
+
+          <div className="bg-white p-5 rounded-xl border border-[#E2DFD2] space-y-1.5">
+            <div className="flex items-center justify-between text-xs text-[#647C50]">
+              <span>Completed Deliveries</span>
+              <Award className="w-4 h-4 text-[#C77A54]" aria-hidden="true" />
+            </div>
+            <p className="font-editorial text-3xl font-bold text-[#183D2B] tabular-nums">
+              {activeStats.completedRescuesCount.toLocaleString('en-IN')}
             </p>
+            <p className="text-xs text-[#50544C]">NGO-confirmed completed handovers</p>
+          </div>
+        </section>
+      )}
+
+      {/* Authenticated Account-Specific Contribution (Follows Same Active Source Filter) */}
+      {accountSummary && filteredAccountMetrics && (
+        <section
+          aria-label="Your account contribution"
+          className="bg-white rounded-xl border border-[#E2DFD2] p-5 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E2DFD2]">
+            <div>
+              <h2 className="font-editorial text-lg font-bold text-[#183D2B]">
+                Your Account Contribution
+              </h2>
+              <p className="text-xs text-[#50544C]">
+                Scoped strictly to confirmed completed deliveries for{' '}
+                <strong className="text-[#252923]">{accountSummary.organizationOrUserName}</strong>{' '}
+                under the active{' '}
+                <strong className="text-[#252923]">
+                  {sourceFilter === 'demo'
+                    ? 'Demo Data'
+                    : sourceFilter === 'live'
+                    ? 'Live Records'
+                    : 'Combined'}
+                </strong>{' '}
+                filter.
+              </p>
+            </div>
+            <span className="text-[11px] font-semibold px-2.5 py-1 rounded bg-[#E8EDE2] text-[#183D2B] capitalize">
+              {accountSummary.role} Scope
+            </span>
+          </div>
+
+          {filteredAccountMetrics.deliveries === 0 ? (
+            <p className="text-xs text-[#50544C]">
+              {sourceFilter === 'live'
+                ? 'No live completed deliveries confirmed for your account yet. Once an NGO confirms receipt of a live delivery you participated in, it appears here.'
+                : 'No completed deliveries confirmed for your account under this filter yet.'}
+            </p>
+          ) : (
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="p-3 rounded-lg bg-[#F7F6F0] border border-[#E2DFD2]">
+                  <p className="text-[11px] text-[#647C50]">Food Saved</p>
+                  <p className="font-editorial text-xl font-bold text-[#183D2B] tabular-nums">
+                    {formatKg(filteredAccountMetrics.kg)} kg
+                  </p>
+                </div>
+                <div className="p-3 rounded-lg bg-[#F7F6F0] border border-[#E2DFD2]">
+                  <p className="text-[11px] text-[#647C50]">Estimated Meals</p>
+                  <p className="font-editorial text-xl font-bold text-[#183D2B] tabular-nums">
+                    ~{filteredAccountMetrics.meals.toLocaleString('en-IN')}
+                  </p>
+                </div>
+                <div className="p-3 rounded-lg bg-[#F7F6F0] border border-[#E2DFD2]">
+                  <p className="text-[11px] text-[#647C50]">Estimated CO₂e Avoided</p>
+                  <p className="font-editorial text-xl font-bold text-[#183D2B] tabular-nums">
+                    {formatKg(filteredAccountMetrics.co2eKg)} kg
+                  </p>
+                </div>
+                <div className="p-3 rounded-lg bg-[#F7F6F0] border border-[#E2DFD2]">
+                  <p className="text-[11px] text-[#647C50]">Completed Deliveries</p>
+                  <p className="font-editorial text-xl font-bold text-[#183D2B] tabular-nums">
+                    {filteredAccountMetrics.deliveries}
+                  </p>
+                </div>
+              </div>
+
+              {sourceFilter === 'combined' && (
+                <p className="text-[11px] text-[#50544C]">
+                  Account breakdown: {formatKg(accountSummary.demoKg)} kg from demonstration records
+                  ({accountSummary.demoDeliveriesCount}) and {formatKg(accountSummary.liveKg)} kg
+                  from live session deliveries ({accountSummary.liveDeliveriesCount}).
+                </p>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Participant Strip */}
+      <section
+        aria-label="Participating organizations and volunteers"
+        className="bg-[#E8EDE2] p-5 sm:p-6 rounded-xl border border-[#D3DECD] space-y-4 text-[#183D2B]"
+      >
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#647C50]">
+              <Building2 className="w-4 h-4 text-[#183D2B]" aria-hidden="true" />
+              <span>Food Donors</span>
+            </div>
+            <p className="font-editorial text-2xl sm:text-3xl font-bold tabular-nums">
+              {activeStats.participatingDonorsCount.toLocaleString('en-IN')}
+            </p>
+            <p className="text-xs text-[#50544C]">Kitchens, bakeries, hotels, and canteens</p>
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#647C50]">
+              <HeartHandshake className="w-4 h-4 text-[#C77A54]" aria-hidden="true" />
+              <span>NGO Partners</span>
+            </div>
+            <p className="font-editorial text-2xl sm:text-3xl font-bold tabular-nums">
+              {activeStats.participatingNgosCount.toLocaleString('en-IN')}
+            </p>
+            <p className="text-xs text-[#50544C]">Community shelters and meal distribution kitchens</p>
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#647C50]">
+              <Truck className="w-4 h-4 text-[#647C50]" aria-hidden="true" />
+              <span>Volunteers</span>
+            </div>
+            <p className="font-editorial text-2xl sm:text-3xl font-bold tabular-nums">
+              {activeStats.activeVolunteersCount.toLocaleString('en-IN')}
+            </p>
+            <p className="text-xs text-[#50544C]">Registered volunteer delivery drivers</p>
           </div>
         </div>
-      </div>
+
+        <p className="text-[11px] text-[#50544C] border-t border-[#D3DECD] pt-3">
+          Participant counts reflect unique donor, NGO, and volunteer IDs tied to NGO-confirmed
+          completed deliveries (for Live Records) alongside the static pilot demonstration baseline.
+        </p>
+      </section>
+
+      {/* Expandable Methodology Section */}
+      <section className="bg-white rounded-xl border border-[#E2DFD2] overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setMethodologyOpen((prev) => !prev)}
+          aria-expanded={methodologyOpen}
+          className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-[#F7F6F0]/60 transition-colors cursor-pointer"
+        >
+          <span className="font-editorial text-base sm:text-lg font-bold text-[#183D2B]">
+            How we calculate impact
+          </span>
+          {methodologyOpen ? (
+            <ChevronUp className="w-4 h-4 text-[#50544C]" aria-hidden="true" />
+          ) : (
+            <ChevronDown className="w-4 h-4 text-[#50544C]" aria-hidden="true" />
+          )}
+        </button>
+
+        {methodologyOpen && (
+          <div className="px-5 pb-5 pt-2 border-t border-[#E2DFD2] grid grid-cols-1 md:grid-cols-3 gap-5 text-xs text-[#50544C]">
+            <div className="space-y-1">
+              <p className="font-semibold text-[#183D2B]">1. Eligible Deliveries Only</p>
+              <p className="leading-relaxed">
+                Only NGO-confirmed completed deliveries without unresolved discrepancy or dispute
+                reports are counted. Each donation and receipt ID is deduplicated so repeat
+                renders or role switches never double count totals.
+              </p>
+            </div>
+            <div className="space-y-1">
+              <p className="font-semibold text-[#183D2B]">2. Illustrative Meal-Equivalent Estimate</p>
+              <p className="leading-relaxed">
+                Estimated meals are an illustrative planning figure calculated from confirmed
+                delivered weight using <code className="font-mono text-[#252923]">Math.round(kg / 0.35)</code>{' '}
+                (350 g per portion), not a headcount of meals consumed.
+              </p>
+            </div>
+            <div className="space-y-1">
+              <p className="font-semibold text-[#183D2B]">3. Illustrative CO₂e Factor</p>
+              <p className="leading-relaxed">
+                Estimated CO₂e avoided uses an illustrative {CO2E_ILLUSTRATIVE_FACTOR} kg CO₂e per
+                kg food factor rounded to 2 decimal places. Actual climate impact varies by food
+                category, transport distance, and local waste-disposal baseline.
+              </p>
+            </div>
+          </div>
+        )}
+      </section>
     </div>
   );
 };

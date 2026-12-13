@@ -5,13 +5,13 @@ import { DonationStatus, FoodCategory, FoodDonation, UserProfile } from '../../t
 import { StatusBadge } from '../common/StatusBadge';
 import { AccessibleModal } from '../common/AccessibleModal';
 import { DeliveryStepper } from '../delivery/DeliveryStepper';
-import { CountUp } from '../common/motion/CountUp';
 import { EmptyState } from '../common/EmptyState';
+import { formatKg } from '../../services/analyticsService';
 import {
+  canIssueDeliveryReceipt,
   formatIndianDate,
-  formatIndianDateTime,
-  formatReceiptReference,
 } from '../../utils/receiptFormat';
+import { DeliveryReceiptModal } from '../common/DeliveryReceiptModal';
 import {
   AlertTriangle,
   ArrowRight,
@@ -677,7 +677,7 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
               <div className="p-5 space-y-1">
                 <p className="text-xs font-medium text-[#647C50]">Active Deliveries</p>
                 <p className="font-editorial text-3xl font-bold text-[#183D2B] tabular-nums">
-                  <CountUp end={myAssignments.length} />
+                  {myAssignments.length}
                 </p>
                 <p className="text-xs text-[#50544C]">
                   {activeRun ? getPlainStageInfo(activeRun.status).title : 'Ready for assignment'}
@@ -687,7 +687,7 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
               <div className="p-5 space-y-1">
                 <p className="text-xs font-medium text-[#647C50]">Completed Deliveries</p>
                 <p className="font-editorial text-3xl font-bold text-[#183D2B] tabular-nums">
-                  <CountUp end={verifiedCompletedDeliveries.length} />
+                  {verifiedCompletedDeliveries.length}
                 </p>
                 <p className="text-xs text-[#50544C]">Verified by recipient NGO</p>
               </div>
@@ -695,11 +695,11 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
               <div className="p-5 space-y-1">
                 <p className="text-xs font-medium text-[#647C50]">Food Delivered</p>
                 <p className="font-editorial text-3xl font-bold text-[#183D2B] tabular-nums">
-                  <CountUp end={Math.round(totalFoodDeliveredKg)} />{' '}
+                  {formatKg(totalFoodDeliveredKg)}{' '}
                   <span className="text-base font-sans font-normal text-[#50544C]">kg</span>
                 </p>
                 <p className="text-xs text-[#50544C]">
-                  ~{totalMealsDelivered.toLocaleString()} estimated meal portions
+                  ~{totalMealsDelivered.toLocaleString('en-IN')} estimated meal portions
                 </p>
               </div>
             </div>
@@ -710,8 +710,8 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
                   Demo Data
                 </span>
                 <span>
-                  Includes {Math.round(demoDeliveredKg)} kg from sample pilot records and{' '}
-                  {Math.round(actualDeliveredKg)} kg from live session records.
+                  Includes {formatKg(demoDeliveredKg)} kg from sample pilot records and{' '}
+                  {formatKg(actualDeliveredKg)} kg from live session records.
                 </span>
               </div>
             ) : (
@@ -1829,7 +1829,7 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
                   <span>Safety Audit</span>
                 </button>
 
-                {inspectDonation.impactReceipt && (
+                {canIssueDeliveryReceipt(inspectDonation) && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1872,103 +1872,11 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
         </AccessibleModal>
       )}
 
-      {/* VERIFIED IMPACT RECEIPT MODAL */}
-      {receiptDonation && receiptDonation.impactReceipt && (
-        <AccessibleModal
-          isOpen={Boolean(receiptDonation)}
-          onClose={() => setReceiptDonation(null)}
-          aria-labelledby="vol-receipt-title"
-        >
-          <div className="bg-[#F7F6F0] rounded-xl max-w-md w-full border border-[#E2DFD2] shadow-2xl p-6 space-y-4">
-            <div className="flex items-start justify-between border-b border-[#E2DFD2] pb-3">
-              <div>
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#647C50]">
-                  Verified Delivery Receipt
-                </p>
-                <h3
-                  id="vol-receipt-title"
-                  className="font-editorial text-xl font-bold text-[#183D2B]"
-                >
-                  {receiptDonation.foodName}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setReceiptDonation(null)}
-                aria-label="Close receipt"
-                className="text-[#50544C] hover:text-[#252923] p-1 rounded cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="bg-white p-4 rounded-lg border border-[#E2DFD2] space-y-2.5 text-xs">
-              <div className="flex justify-between">
-                <span className="text-[#647C50]">Receipt Ref</span>
-                <span className="font-mono font-semibold text-[#183D2B]">
-                  {formatReceiptReference(receiptDonation.impactReceipt.receiptId)}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-[#647C50]">Donor</span>
-                <span className="font-medium text-[#252923]">
-                  {receiptDonation.impactReceipt.donorName}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-[#647C50]">Recipient NGO</span>
-                <span className="font-medium text-[#252923]">
-                  {receiptDonation.impactReceipt.ngoName}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-[#647C50]">Volunteer</span>
-                <span className="font-medium text-[#252923]">
-                  {receiptDonation.impactReceipt.volunteerName}
-                </span>
-              </div>
-              <div className="flex justify-between pt-2 border-t border-[#E2DFD2]">
-                <span className="text-[#647C50]">Verified Delivered</span>
-                <span className="font-mono font-bold text-[#183D2B]">
-                  {receiptDonation.impactReceipt.deliveredKg} kg
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-[#647C50]">Estimated Meal Portions</span>
-                <span className="font-mono font-bold text-[#183D2B]">
-                  ~{receiptDonation.impactReceipt.mealsProvided} portions
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-[#647C50]">Estimated CO₂e Avoided</span>
-                <span className="font-mono font-bold text-[#183D2B]">
-                  {receiptDonation.impactReceipt.co2PreventedKg} kg
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-[#647C50]">Delivered On</span>
-                <span className="text-[#252923]">
-                  {formatIndianDateTime(receiptDonation.impactReceipt.deliveredAt)}
-                </span>
-              </div>
-              <p className="text-[11px] text-[#50544C] border-t border-[#E2DFD2] pt-2 leading-relaxed">
-                Confirms food handover weight only — not an official food safety certification.
-                Reference: {receiptDonation.impactReceipt.fssaiRuleCitation}
-              </p>
-            </div>
-
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={() => setReceiptDonation(null)}
-                className="min-h-[38px] px-4 py-2 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] rounded-lg cursor-pointer"
-              >
-                Close Receipt
-              </button>
-            </div>
-          </div>
-        </AccessibleModal>
-      )}
+      {/* SHARED FOOD DELIVERY RECEIPT MODAL */}
+      <DeliveryReceiptModal
+        donation={receiptDonation}
+        onClose={() => setReceiptDonation(null)}
+      />
 
       {/* PICKUP VERIFICATION MODAL (NO PREFILLED ASSUMPTIONS) */}
       {pickupModalDonation && (

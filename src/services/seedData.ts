@@ -944,7 +944,7 @@ export const SEED_DEMAND_REQUESTS: NgoDemandRequest[] = [
 
 export const DEMO_BASELINE_STATS = {
   totalSurplusKgDiverted: 14850,
-  totalMealsRedistributed: 42420,
+  totalMealsRedistributed: Math.round(14850 / 0.35),
   completedRescuesCount: 382,
   participatingDonorsCount: 46,
   participatingNgosCount: 28,

@@ -400,9 +400,15 @@ export default function App() {
         />
       )}
 
-      {currentView === 'safety' && <FoodSafetyPage />}
+      {currentView === 'safety' && <FoodSafetyPage currentRole={session.role} />}
 
-      {currentView === 'impact' && <ImpactView />}
+      {currentView === 'impact' && (
+        <ImpactView
+          currentUser={session.profile}
+          currentRole={session.role}
+          onNavigate={handleNavigate}
+        />
+      )}
     </Suspense>
   );
 

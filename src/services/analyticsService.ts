@@ -31,8 +31,8 @@ import {
 } from '../types';
 import { demandRepository, donationRepository } from '../repositories';
 
-export const MEAL_PORTION_KG = 0.35; // 350g assumed meal portion estimate (flagged for Impact review)
-export const CO2_PER_KG_FOOD = 2.5; // Assumed emission factor (flagged for Impact review)
+export const MEAL_PORTION_KG = 0.35; // 350 g illustrative meal-portion conversion factor
+export const CO2_PER_KG_FOOD = 2.5; // 2.5 kg CO2e/kg illustrative landfill-diversion estimation factor
 
 export const ALL_FOOD_CATEGORIES: FoodCategory[] = [
   'prepared_meals',

@@ -3,12 +3,13 @@
  *
  * Configurable thresholds separate from UI with documented verification status:
  * Sources:
- * - Schedule 4 (General Sanitary Practices, FSSAI) - Verified baseline: Hot holding >= 65°C, cold <= 5°C.
- * - Codex Alimentarius CAC/GL 20-1995 (Principles for Food Surplus Redistribution) - 2h/4h ready-to-eat rule.
- * - FSSAI (Labeling & Display) Regulations - Allergen declarations.
+ * - FSSAI Schedule 4 Part II (Licensing and Registration Regulations, 2011) - Hot holding >= 65°C, cold <= 5°C.
+ * - FSSAI (Recovery and Distribution of Surplus Food) Regulations, 2019 (Schedule I) - Surplus handling hygiene & temperature controls.
+ * - Codex Alimentarius CXC 39-1993 (Code of Hygienic Practice for Precooked and Cooked Foods in Mass Catering) - Deep freeze <= -18°C.
+ * - FSSAI (Labelling and Display) Regulations - Allergen declarations.
  *
- * NOTE: Outcomes are structured assessment recommendations for human review,
- * NOT automated guarantees or certifications of food safety.
+ * NOTE: Outcomes are structured assessment recommendations for human review based on
+ * point-in-time recorded inputs, NOT continuous verification or official certifications.
  */
 
 import {
@@ -47,37 +48,37 @@ export const DOCUMENTED_SAFETY_THRESHOLDS: Record<string, DocumentedRuleThreshol
   maxFrozenTempC: {
     value: -18,
     unit: '°C',
-    sourceDoc: 'Codex CAC/GL 20-1995 Section 5.2',
+    sourceDoc: 'Codex Alimentarius CXC 39-1993',
     verificationStatus: 'verified_official_standard',
-    notes: 'Deep freeze holding standard.',
+    notes: 'Deep freeze storage standard for precooked/cooked food.',
   },
   maxAmbientTempC: {
     value: 25,
     unit: '°C',
-    sourceDoc: 'Operational recommended guideline',
+    sourceDoc: 'FoodBridge operational guideline',
     verificationStatus: 'operational_recommended_guideline',
-    notes: 'Dry goods ambient storage threshold (cool, dry place).',
+    notes: 'Cool, dry ambient storage guideline for shelf-stable dry goods.',
   },
   maxHotHeldHours: {
     value: 4,
     unit: 'hours',
-    sourceDoc: 'Codex CAC/GL 20-1995 (4-hour rule)',
-    verificationStatus: 'verified_official_standard',
-    notes: 'Hot prepared food held >= 65°C must be consumed within 4 hours of finish.',
+    sourceDoc: 'FoodBridge operational guideline (catering time control)',
+    verificationStatus: 'operational_recommended_guideline',
+    notes: 'Operational maximum dispatch/holding window from donor preparation when stored hot.',
   },
   maxRefrigeratedCookedHours: {
     value: 48,
     unit: 'hours',
-    sourceDoc: 'FSSAI Recovery and Redistribution Guidelines (2019)',
-    verificationStatus: 'verified_official_standard',
-    notes: 'Chilled cooked food safe up to 48 hours under unbroken cold chain.',
+    sourceDoc: 'FoodBridge operational guideline (Surplus Food Regs 2019 framework)',
+    verificationStatus: 'operational_recommended_guideline',
+    notes: 'Operational refrigerated window up to 48 hours when chilled storage is recorded <= 5°C.',
   },
   maxAmbientPerishableHours: {
     value: 2,
     unit: 'hours',
-    sourceDoc: 'Codex Danger Zone limit (2-hour limit)',
-    verificationStatus: 'verified_official_standard',
-    notes: 'Perishable cooked meals at ambient temperatures enter the danger zone (5°C-60°C).',
+    sourceDoc: 'FoodBridge operational guideline (danger-zone exposure cap)',
+    verificationStatus: 'operational_recommended_guideline',
+    notes: 'Operational 2-hour cap for perishable food left within ambient danger-zone temperatures (5°C–60°C).',
   },
   maxBakeryShelfHours: {
     value: 72,
@@ -104,10 +105,11 @@ export const FSSAI_SURPLUS_RULES_CONFIG = {
 };
 
 export const FSSAI_LEGAL_CITATIONS = {
-  hotHolding: 'FSSAI Schedule 4 Part II',
-  coldHolding: 'FSSAI Schedule 4 Part II',
-  timeControl: 'Codex CAC/GL 20-1995 Time Control',
-  labeling: 'FSSAI Labeling & Display Regs',
+  hotHolding: 'FSSAI Schedule 4 Part II / Surplus Food Regs 2019',
+  coldHolding: 'FSSAI Schedule 4 Part II / Surplus Food Regs 2019',
+  frozenHolding: 'Codex Alimentarius CXC 39-1993',
+  timeControl: 'FoodBridge Operational Time Control (informed by FSSAI & Codex CXC 39-1993)',
+  labeling: 'FSSAI (Labelling and Display) Regulations',
 };
 
 export function convertToCelsius(value: number, unit: TemperatureUnit): number {
@@ -143,7 +145,7 @@ export function evaluateFoodSafetyAssessment(params: {
 
   let outcome: SafetyAssessmentOutcome = 'SUITABLE_FOR_REVIEW';
   let complianceStatus: SafetyComplianceStatus = 'compliant';
-  let citation = 'FSSAI Surplus Food Regulations (2019) / Codex CAC/GL 20-1995';
+  let citation = 'FSSAI Surplus Food Regs (2019) / Codex CXC 39-1993';
   let maxHoldingHours = 4;
   let requiresColdChain = false;
   let requiresThermalTransit = false;
@@ -228,7 +230,7 @@ export function evaluateFoodSafetyAssessment(params: {
     case 'refrigerated':
       maxHoldingHours = DOCUMENTED_SAFETY_THRESHOLDS.maxRefrigeratedCookedHours.value;
       requiresColdChain = true;
-      guidance.push('Maintain unbroken cold chain using ice-lined cooler boxes (<= 5°C).');
+      guidance.push('Transport in insulated cold carriers (recorded <= 5°C at pickup).');
       citation = `${DOCUMENTED_SAFETY_THRESHOLDS.maxColdHoldingTempC.sourceDoc} (Cold Holding)`;
 
       if (tempCelsius === undefined || isNaN(tempCelsius)) {
