@@ -19,6 +19,7 @@ export interface EmptyStateProps {
   onAction?: () => void;
   secondaryActionText?: string;
   onSecondaryAction?: () => void;
+  compact?: boolean;
   className?: string;
 }
 
@@ -193,17 +194,22 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
   onAction,
   secondaryActionText,
   onSecondaryAction,
+  compact = false,
   className = '',
 }) => {
   return (
     <div
       role="status"
-      className={`bg-white rounded-lg border border-[#E2DFD2] p-8 sm:p-12 text-center space-y-4 shadow-xs ${className}`}
+      className={`bg-white rounded-lg border border-[#E2DFD2] text-center shadow-xs ${
+        compact ? 'p-5 sm:p-6 space-y-2.5' : 'p-8 sm:p-12 space-y-4'
+      } ${className}`}
     >
-      <EmptyIllustration variant={variant} />
+      <div className={compact ? '[&>svg]:w-14 [&>svg]:h-14' : ''}>
+        <EmptyIllustration variant={variant} />
+      </div>
 
-      <div className="space-y-1.5 max-w-md mx-auto">
-        <h3 className="font-editorial text-lg sm:text-xl font-bold text-[#183D2B]">
+      <div className="space-y-1 max-w-md mx-auto">
+        <h3 className={`font-editorial font-bold text-[#183D2B] ${compact ? 'text-base sm:text-lg' : 'text-lg sm:text-xl'}`}>
           {title}
         </h3>
         <p className="text-xs sm:text-sm text-[#50544C] leading-relaxed">
@@ -212,7 +218,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
       </div>
 
       {(onAction || onSecondaryAction) && (
-        <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
+        <div className={`${compact ? 'pt-1' : 'pt-2'} flex flex-col sm:flex-row items-center justify-center gap-3`}>
           {onAction && actionText && (
             <button
               onClick={onAction}

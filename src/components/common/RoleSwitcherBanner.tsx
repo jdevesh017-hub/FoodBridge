@@ -7,6 +7,7 @@ interface RoleSwitcherBannerProps {
   currentRole: UserRole;
   isDemoMode?: boolean;
   onSelectRole: (role: UserRole) => void;
+  onBeforeReset?: () => boolean;
   activeUserName?: string;
   onShowToast: (msg: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
 }
@@ -19,6 +20,7 @@ export const RoleSwitcherBanner: React.FC<RoleSwitcherBannerProps> = ({
   currentRole,
   isDemoMode,
   onSelectRole,
+  onBeforeReset,
   activeUserName,
   onShowToast,
 }) => {
@@ -27,6 +29,9 @@ export const RoleSwitcherBanner: React.FC<RoleSwitcherBannerProps> = ({
   }
 
   const handleReset = () => {
+    if (onBeforeReset && !onBeforeReset()) {
+      return;
+    }
     if (
       window.confirm(
         'Reset demo baseline data? Your custom donations and registered accounts will be kept.'

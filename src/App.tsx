@@ -12,6 +12,16 @@ import { authService } from './services/authService';
 import { RoleSwitcherBanner } from './components/common/RoleSwitcherBanner';
 import { Navbar } from './components/common/Navbar';
 import { Footer } from './components/common/Footer';
+import { DashboardLayout, DashboardNavItem } from './components/common/DashboardLayout';
+import { donationService } from './services/donationService';
+import {
+  LayoutDashboard,
+  Package,
+  History,
+  BarChart3,
+  ShieldCheck,
+  Leaf,
+} from 'lucide-react';
 
 // Views
 import { LandingPage } from './components/landing/LandingPage';
@@ -49,6 +59,7 @@ export default function App() {
   const [currentView, setCurrentView] = useState<string>('landing');
   const [auditingDonation, setAuditingDonation] = useState<FoodDonation | null>(null);
   const [registerInitialRole, setRegisterInitialRole] = useState<RegistrableRole | null>(null);
+  const [hasUnsavedDonationChanges, setHasUnsavedDonationChanges] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   // Subscribe to storage mutations so UI remains 100% reactive across all components
@@ -126,7 +137,16 @@ export default function App() {
     }
   }, [currentView, session.role]);
 
+  const confirmDiscardUnsavedChanges = () => {
+    if (!hasUnsavedDonationChanges) return true;
+    return window.confirm('You have unsaved changes in your donation form. Discard changes and leave?');
+  };
+
   const handleRoleSelect = (role: UserRole) => {
+    if (!confirmDiscardUnsavedChanges()) {
+      return;
+    }
+    setHasUnsavedDonationChanges(false);
     if (role === 'public') {
       authService.signOut();
       setCurrentView('landing');
@@ -138,6 +158,12 @@ export default function App() {
       if (role === 'volunteer') setCurrentView('volunteer_dashboard');
       showToast(`Switched to ${role.toUpperCase()} Portal (Demo).`, 'info');
     }
+  };
+
+  const handleResetDemoConfirm = () => {
+    if (!confirmDiscardUnsavedChanges()) return false;
+    setHasUnsavedDonationChanges(false);
+    return true;
   };
 
   const handleSignOut = () => {
@@ -186,6 +212,140 @@ export default function App() {
 
   const showRoleSwitcher = Boolean(import.meta.env.DEV || import.meta.env.VITE_DEMO_MODE === 'true');
   const isAuthView = currentView === 'login' || currentView === 'register';
+  const isDonorWorkspace =
+    session.role === 'donor' &&
+    !isAuthView &&
+    (isDonorView(currentView) || ['intelligence', 'safety', 'impact'].includes(currentView));
+
+  const donorActiveCount =
+    isDonorWorkspace && session.profile?.id
+      ? donationService
+          .getDonationsByDonor(session.profile.id)
+          .filter((d) =>
+            [
+              'available',
+              'reserved',
+              'assigned',
+              'arrived_at_donor',
+              'picked_up',
+              'in_transit',
+              'awaiting_ngo_confirmation',
+            ].includes(d.status)
+          ).length
+      : 0;
+
+  const donorNavItems: DashboardNavItem[] = [
+    { id: 'donor_dashboard', label: 'Overview', icon: LayoutDashboard },
+    { id: 'donor_donations', label: 'My Donations', icon: Package, badge: donorActiveCount },
+    { id: 'donor_history', label: 'Donation History', icon: History },
+    { id: 'intelligence', label: 'Waste Insights', icon: BarChart3, section: 'secondary' },
+    { id: 'safety', label: 'Food Safety', icon: ShieldCheck, section: 'secondary' },
+    { id: 'impact', label: 'Our Impact', icon: Leaf, section: 'secondary' },
+  ];
+
+  const renderWorkspaceContent = () => (
+    <Suspense fallback={<ViewFallback />}>
+      {(currentView === 'landing' || currentView === 'how_it_works') && (
+        <LandingPage
+          currentRole={session.role}
+          onNavigate={handleNavigate}
+          onOpenAuth={handleOpenAuth}
+        />
+      )}
+
+      {currentView === 'login' && (
+        <LoginPage
+          onBackHome={() => handleNavigate('landing')}
+          onGoToRegister={() => handleOpenAuth('register')}
+          onShowToast={showToast}
+          onAuthenticated={handleAuthenticated}
+        />
+      )}
+
+      {currentView === 'register' && (
+        <RegisterPage
+          key={registerInitialRole || 'role-select'}
+          initialRole={registerInitialRole}
+          onBackHome={() => handleNavigate('landing')}
+          onGoToLogin={() => handleOpenAuth('signin')}
+          onShowToast={showToast}
+          onAuthenticated={handleAuthenticated}
+        />
+      )}
+
+      {/* DONOR PORTAL VIEWS */}
+      {session.role === 'donor' && isDonorView(currentView) && (
+        <DonorDashboard
+          user={session.profile}
+          initialTab={
+            currentView === 'donor_create'
+              ? 'create'
+              : currentView === 'donor_history'
+              ? 'history'
+              : currentView === 'donor_donations'
+              ? 'donations'
+              : 'overview'
+          }
+          onViewSafetyAudit={(donation) => setAuditingDonation(donation)}
+          onShowToast={showToast}
+          onNavigate={handleNavigate}
+          onFormDirtyChange={setHasUnsavedDonationChanges}
+        />
+      )}
+
+      {/* NGO PORTAL VIEWS */}
+      {session.role === 'ngo' && isNgoView(currentView) && (
+        <NgoDashboard
+          user={session.profile}
+          initialTab={
+            currentView === 'ngo_discover'
+              ? 'discover'
+              : currentView === 'ngo_reservations'
+              ? 'reservations'
+              : currentView === 'ngo_deliveries'
+              ? 'deliveries'
+              : currentView === 'ngo_history'
+              ? 'history'
+              : 'overview'
+          }
+          onViewSafetyAudit={(donation) => setAuditingDonation(donation)}
+          onShowToast={showToast}
+          onNavigate={handleNavigate}
+        />
+      )}
+
+      {/* VOLUNTEER / DELIVERY PARTNER PORTAL VIEWS */}
+      {session.role === 'volunteer' && isVolunteerView(currentView) && (
+        <VolunteerDashboard
+          user={session.profile}
+          initialTab={
+            currentView === 'volunteer_available'
+              ? 'available'
+              : currentView === 'volunteer_active'
+              ? 'active'
+              : currentView === 'volunteer_history'
+              ? 'history'
+              : 'overview'
+          }
+          onViewSafetyAudit={(donation) => setAuditingDonation(donation)}
+          onShowToast={showToast}
+          onNavigate={handleNavigate}
+        />
+      )}
+
+      {currentView === 'intelligence' && (
+        <WasteIntelligenceDashboard
+          currentUser={session.profile}
+          currentRole={session.role}
+          onNavigate={handleNavigate}
+        />
+      )}
+
+      {currentView === 'safety' && <FoodSafetyPage />}
+
+      {currentView === 'impact' && <ImpactView />}
+    </Suspense>
+  );
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F7F6F0] text-[#252923]">
@@ -195,132 +355,52 @@ export default function App() {
           currentRole={session.role}
           isDemoMode={session.isDemoMode}
           onSelectRole={handleRoleSelect}
+          onBeforeReset={handleResetDemoConfirm}
           activeUserName={session.profile?.organizationName || session.profile?.fullName}
           onShowToast={showToast}
         />
       )}
 
-      {/* 2. Primary 3-Zone Top Bar */}
-      {!isAuthView && (
-        <Navbar
-          currentView={currentView}
-          onNavigate={handleNavigate}
-          onOpenAuth={handleOpenAuth}
-          currentRole={session.role}
+      {/* 2 & 3. Donor Workspace Shell OR Legacy Shell (Public, NGO, Volunteer) */}
+      {isDonorWorkspace ? (
+        <DashboardLayout
+          portalLabel="Donor Portal"
+          role={session.role}
           userName={session.profile?.fullName}
+          organizationName={session.profile?.organizationName}
+          verified={session.profile?.verified}
+          navItems={donorNavItems}
+          activeNavId={currentView === 'donor_create' ? 'donor_donations' : currentView}
+          onSelectNav={handleNavigate}
+          onLogoClick={() => handleNavigate('donor_dashboard')}
           onSignOut={handleSignOut}
-        />
-      )}
-
-      {/* 3. Main View Port */}
-      <main className="flex-1">
-        <Suspense fallback={<ViewFallback />}>
-          {(currentView === 'landing' || currentView === 'how_it_works') && (
-            <LandingPage
-              currentRole={session.role}
+          onBeforeNavigate={confirmDiscardUnsavedChanges}
+        >
+          {renderWorkspaceContent()}
+        </DashboardLayout>
+      ) : (
+        <>
+          {!isAuthView && (
+            <Navbar
+              currentView={currentView}
               onNavigate={handleNavigate}
               onOpenAuth={handleOpenAuth}
-            />
-          )}
-
-          {currentView === 'login' && (
-            <LoginPage
-              onBackHome={() => handleNavigate('landing')}
-              onGoToRegister={() => handleOpenAuth('register')}
-              onShowToast={showToast}
-              onAuthenticated={handleAuthenticated}
-            />
-          )}
-
-          {currentView === 'register' && (
-            <RegisterPage
-              key={registerInitialRole || 'role-select'}
-              initialRole={registerInitialRole}
-              onBackHome={() => handleNavigate('landing')}
-              onGoToLogin={() => handleOpenAuth('signin')}
-              onShowToast={showToast}
-              onAuthenticated={handleAuthenticated}
-            />
-          )}
-
-          {/* DONOR PORTAL VIEWS */}
-          {session.role === 'donor' && isDonorView(currentView) && (
-            <DonorDashboard
-              user={session.profile}
-              initialTab={
-                currentView === 'donor_create'
-                  ? 'create'
-                  : currentView === 'donor_history'
-                  ? 'history'
-                  : currentView === 'donor_donations'
-                  ? 'donations'
-                  : 'overview'
-              }
-              onViewSafetyAudit={(donation) => setAuditingDonation(donation)}
-              onShowToast={showToast}
-              onNavigate={handleNavigate}
-            />
-          )}
-
-          {/* NGO PORTAL VIEWS */}
-          {session.role === 'ngo' && isNgoView(currentView) && (
-            <NgoDashboard
-              user={session.profile}
-              initialTab={
-                currentView === 'ngo_discover'
-                  ? 'discover'
-                  : currentView === 'ngo_reservations'
-                  ? 'reservations'
-                  : currentView === 'ngo_deliveries'
-                  ? 'deliveries'
-                  : currentView === 'ngo_history'
-                  ? 'history'
-                  : 'overview'
-              }
-              onViewSafetyAudit={(donation) => setAuditingDonation(donation)}
-              onShowToast={showToast}
-              onNavigate={handleNavigate}
-            />
-          )}
-
-          {/* VOLUNTEER / DELIVERY PARTNER PORTAL VIEWS */}
-          {session.role === 'volunteer' && isVolunteerView(currentView) && (
-            <VolunteerDashboard
-              user={session.profile}
-              initialTab={
-                currentView === 'volunteer_available'
-                  ? 'available'
-                  : currentView === 'volunteer_active'
-                  ? 'active'
-                  : currentView === 'volunteer_history'
-                  ? 'history'
-                  : 'overview'
-              }
-              onViewSafetyAudit={(donation) => setAuditingDonation(donation)}
-              onShowToast={showToast}
-              onNavigate={handleNavigate}
-            />
-          )}
-
-          {currentView === 'intelligence' && (
-            <WasteIntelligenceDashboard
-              currentUser={session.profile}
               currentRole={session.role}
-              onNavigate={handleNavigate}
+              userName={session.profile?.fullName}
+              onSignOut={handleSignOut}
             />
           )}
 
-          {currentView === 'safety' && <FoodSafetyPage />}
+          <main className="flex-1">
+            {renderWorkspaceContent()}
+          </main>
 
-          {currentView === 'impact' && <ImpactView />}
-        </Suspense>
-      </main>
-
-      {/* 4. Footer */}
-      {!isAuthView && (
-        <Footer
-          onNavigate={handleNavigate}
-        />
+          {!isAuthView && (
+            <Footer
+              onNavigate={handleNavigate}
+            />
+          )}
+        </>
       )}
 
       {/* Food Safety Audit Modal */}
