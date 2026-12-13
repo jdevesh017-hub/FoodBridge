@@ -291,6 +291,7 @@ export interface BetterDecisionRecommendation {
 
 export interface NgoDemandRequest {
   id: string;
+  origin?: 'curated_demo' | 'user_created';
   ngoId: string;
   ngoName: string;
   category: FoodCategory;
@@ -298,10 +299,11 @@ export interface NgoDemandRequest {
   servingsTarget: number;
   requiredByDate: string; // ISO date
   urgency: 'high' | 'medium' | 'normal';
-  status: 'active' | 'partially_fulfilled' | 'fulfilled' | 'expired';
+  status: 'active' | 'partially_fulfilled' | 'fulfilled' | 'cancelled' | 'expired';
   fulfilledKg: number;
   notes?: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export type AnalyticsTimeRange = '7d' | '30d' | '90d' | 'all';
@@ -354,6 +356,7 @@ export interface WeekdayDistributionPoint {
   dayIndex: number; // 0 (Sun) to 6 (Sat)
   recordedKg: number;
   count: number;
+  distinctDatesCount?: number;
   percentage: number;
 }
 
@@ -363,8 +366,9 @@ export interface SupplyVsDemandMetric {
   demandRequestedKg: number;
   reservedKg: number;
   receivedKg: number;
+  excessReceivedKg?: number;
   unfulfilledDemandKg: number;
-  coverageRatioPct: number;
+  coverageRatioPct: number | null;
 }
 
 export interface RecurringPatternInsight {

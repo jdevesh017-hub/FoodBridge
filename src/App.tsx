@@ -395,6 +395,8 @@ export default function App() {
           currentUser={session.profile}
           currentRole={session.role}
           onNavigate={handleNavigate}
+          onOpenAuth={handleOpenAuth}
+          onShowToast={showToast}
         />
       )}
 

@@ -468,7 +468,8 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
 
     const newDemand: NgoDemandRequest = {
       id: `dem_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
-      ngoId: ngoId || 'ngo_community_general',
+      origin: 'user_created',
+      ngoId,
       ngoName: ngoName || 'Community Shelter',
       category: requestCategory,
       requestedDailyKg: qtyNum,
@@ -479,9 +480,18 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
       fulfilledKg: 0,
       notes: requestNotes.trim() || 'Daily meal service requirement',
       createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
     };
 
-    demandRepository.create(newDemand);
+    const res = demandRepository.createAuthorized(newDemand, {
+      id: ngoId,
+      role: user?.role || 'public',
+    });
+    if (!res.success) {
+      setRequestFormError(res.error || 'Unable to save food request.');
+      return;
+    }
+
     setShowRequestFoodModal(false);
     setRequestDailyKg('');
     setRequestUrgency('');

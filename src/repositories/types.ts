@@ -130,6 +130,24 @@ export interface IDemandRepository {
   findByNgoId(ngoId: string): NgoDemandRequest[];
   create(demand: NgoDemandRequest): NgoDemandRequest;
   update(id: string, updates: Partial<NgoDemandRequest>): NgoDemandRequest | null;
+  createAuthorized(
+    demand: NgoDemandRequest,
+    actor: { id: string; role: UserRole }
+  ): { success: boolean; demand?: NgoDemandRequest; error?: string };
+  updateAuthorized(
+    id: string,
+    updates: Partial<
+      Pick<
+        NgoDemandRequest,
+        'category' | 'requestedDailyKg' | 'servingsTarget' | 'urgency' | 'notes' | 'requiredByDate' | 'status'
+      >
+    >,
+    actor: { id: string; role: UserRole }
+  ): { success: boolean; demand?: NgoDemandRequest; error?: string };
+  cancelAuthorized(
+    id: string,
+    actor: { id: string; role: UserRole }
+  ): { success: boolean; demand?: NgoDemandRequest; error?: string };
   saveAll(demands: NgoDemandRequest[]): void;
 }
 

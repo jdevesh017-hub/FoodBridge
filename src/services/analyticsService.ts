@@ -1,41 +1,196 @@
 /**
  * FoodBridge Food Waste Intelligence & Analytics Service
- * Pure computational engine for surplus analytics, supply vs demand balance,
- * recurring waste pattern detection, and heuristic "Your Next Better Decision" insights.
- * 
- * Strict Accounting Principles:
- * - Calculations derive solely from actual underlying records in localStorage.
- * - Clear isolation between curated pilot baseline demo records and user-created live records.
- * - Units are strictly preserved in kilograms (kg) with explicit meal conversion (0.35 kg/meal).
- * - Minimum sample requirements are enforced before generating trends or recommendations.
+ * Pure computational engine for role-scoped surplus analytics, normalized supply vs demand
+ * calculations, and traceable rule-based planning recommendations.
+ *
+ * Accounting Principles:
+ * - Calculations derive strictly from actual stored records (localStorage in prototype).
+ * - Organization scope (donorId / ngoId) and role access checks are enforced in service queries.
+ *   Note: Client-side localStorage cannot enforce production-grade server authorization.
+ * - Full numeric precision is retained during accumulation; rounding occurs only on formatted output.
+ * - Daily NGO demand targets are compared strictly against the matching 24-hour confirmed intake
+ *   period; multi-day historical deliveries are reported separately.
  */
 
 import {
-  DonationStatus,
-  FoodCategory,
-  FoodDonation,
-  NgoDemandRequest,
-  UserProfile,
-  UserRole,
   AnalyticsFilterOptions,
   AnalyticsTimeRange,
-  FoodWasteKpis,
   CategorySurplusBreakdown,
   DailyTrendPoint,
-  WeekdayDistributionPoint,
-  SupplyVsDemandMetric,
+  FoodCategory,
+  FoodDonation,
+  FoodWasteKpis,
+  NgoDemandRequest,
   RecurringPatternInsight,
-  WastePreventionRecommendation,
   RoleAnalyticsSummary,
+  SupplyVsDemandMetric,
+  UserProfile,
+  UserRole,
+  WastePreventionRecommendation,
+  WeekdayDistributionPoint,
 } from '../types';
-import { donationRepository, demandRepository } from '../repositories';
+import { demandRepository, donationRepository } from '../repositories';
 
-export const MEAL_PORTION_KG = 0.35; // Standard 350g portion per hot/nutritional meal
-export const CO2_PER_KG_FOOD = 2.5;  // Documented FAO / WRAP life-cycle average (2.5 kg CO2e / kg food saved)
+export const MEAL_PORTION_KG = 0.35; // 350g assumed meal portion estimate (flagged for Impact review)
+export const CO2_PER_KG_FOOD = 2.5; // Assumed emission factor (flagged for Impact review)
+
+export const ALL_FOOD_CATEGORIES: FoodCategory[] = [
+  'prepared_meals',
+  'bakery_grains',
+  'fresh_produce',
+  'dairy_chilled',
+  'packaged_dry',
+];
+
+const PENDING_PIPELINE_STATUSES = [
+  'available',
+  'reserved',
+  'assigned',
+  'arrived_at_donor',
+  'picked_up',
+  'in_transit',
+  'awaiting_ngo_confirmation',
+];
+
+const INCOMING_NGO_STATUSES = [
+  'reserved',
+  'assigned',
+  'arrived_at_donor',
+  'picked_up',
+  'in_transit',
+  'awaiting_ngo_confirmation',
+];
+
+function round2(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+export function formatKg(value: number): string {
+  if (!Number.isFinite(value)) return '0';
+  const rounded = round2(value);
+  return Number.isInteger(rounded)
+    ? rounded.toLocaleString('en-IN')
+    : rounded.toLocaleString('en-IN', { minimumFractionDigits: 1, maximumFractionDigits: 2 });
+}
+
+function getNominalSurplusKg(d: FoodDonation): number {
+  return d.quantity.measuredKg ?? d.quantity.donorEstimatedKg ?? 0;
+}
+
+function getConfirmedDeliveredKg(d: FoodDonation): number {
+  return (
+    d.quantity.deliveredKg ??
+    d.quantity.pickupConfirmedKg ??
+    d.quantity.measuredKg ??
+    d.quantity.donorEstimatedKg ??
+    0
+  );
+}
+
+function getDeliveredTimestampMs(d: FoodDonation): number {
+  const deliveredEntry = d.timeline.find((t) => t.status === 'delivered');
+  const raw = deliveredEntry?.timestamp || d.updatedAt || d.createdAt;
+  return new Date(raw).getTime();
+}
+
+export function isDemoDemandRecord(d: NgoDemandRequest): boolean {
+  if (d.origin) {
+    return d.origin === 'curated_demo';
+  }
+  return d.id.startsWith('dem_hope_') || d.id.startsWith('dem_st_judes_');
+}
+
+function formatWindowLabel(timeRange?: AnalyticsTimeRange): string {
+  switch (timeRange) {
+    case '7d':
+      return 'Last 7 days';
+    case '30d':
+      return 'Last 30 days';
+    case '90d':
+      return 'Last 90 days';
+    case 'all':
+    default:
+      return 'All time';
+  }
+}
+
+export interface NgoSupplyDemandSummary {
+  reportingPeriodLabel: string;
+  metrics: SupplyVsDemandMetric[];
+  totalDemandKg: number;
+  totalSupplyKg: number;
+  totalReceivedKg: number;
+  totalPendingIncomingKg: number;
+  totalUnfulfilledKg: number; // Sum of per-category max(0, reqCat - recCat)
+  netAggregateDeficitKg: number; // max(0, totalDemand - totalReceived), shown distinctly
+  overallCoveragePct: number | null;
+  hasActiveDemand: boolean;
+  includesDemoData: boolean;
+  demoDemandKg: number;
+  liveDemandKg: number;
+}
+
+export interface NgoHistoricalReceiptsSummary {
+  timeRange: AnalyticsTimeRange;
+  totalReceivedKg: number;
+  completedDeliveriesCount: number;
+  byCategory: {
+    category: FoodCategory;
+    receivedKg: number;
+    deliveriesCount: number;
+  }[];
+  includesDemoData: boolean;
+}
 
 export class AnalyticsService {
   /**
-   * Applies multidimensional filtering over donation records.
+   * Resolves and enforces organization-level scope for authenticated analytics queries.
+   * Public and volunteer actors cannot query organization-private donor/NGO operational datasets.
+   */
+  public resolveAuthorizedFilter(
+    actorRole: UserRole,
+    actorProfile: UserProfile | null,
+    requestedOptions?: Partial<AnalyticsFilterOptions>
+  ): { authorized: boolean; filter?: AnalyticsFilterOptions; error?: string } {
+    if (actorRole === 'public' || actorRole === 'volunteer' || !actorProfile?.id) {
+      return {
+        authorized: false,
+        error: 'Analytics access is restricted to signed-in donor and NGO organizations.',
+      };
+    }
+
+    const baseRange: AnalyticsTimeRange = requestedOptions?.timeRange || '30d';
+    const baseCategory = requestedOptions?.category || 'all';
+    const baseOrigin = requestedOptions?.origin || 'all';
+    const baseStatus = requestedOptions?.status || 'all';
+
+    if (actorRole === 'donor') {
+      return {
+        authorized: true,
+        filter: {
+          timeRange: baseRange,
+          category: baseCategory,
+          origin: baseOrigin,
+          status: baseStatus,
+          donorId: actorProfile.id,
+        },
+      };
+    }
+
+    return {
+      authorized: true,
+      filter: {
+        timeRange: baseRange,
+        category: baseCategory,
+        origin: baseOrigin,
+        status: baseStatus,
+        ngoId: actorProfile.id,
+      },
+    };
+  }
+
+  /**
+   * Filters donation records by time range, category, actor ownership, status, and data origin.
    */
   public filterDonations(
     donations: FoodDonation[],
@@ -63,40 +218,33 @@ export class AnalyticsService {
     }
 
     return donations.filter((d) => {
-      // 1. Time range filter
       if (cutoffMs > 0) {
         const dTime = new Date(d.createdAt).getTime();
-        if (isNaN(dTime) || dTime < cutoffMs) return false;
+        if (Number.isNaN(dTime) || dTime < cutoffMs) return false;
       }
 
-      // 2. Category filter
-      if (options.category && options.category !== 'all') {
-        if (d.foodCategory !== options.category) return false;
+      if (options.category && options.category !== 'all' && d.foodCategory !== options.category) {
+        return false;
       }
 
-      // 3. Donor ID filter
-      if (options.donorId) {
-        if (d.donorId !== options.donorId) return false;
+      if (options.donorId && d.donorId !== options.donorId) {
+        return false;
       }
 
-      // 4. NGO ID filter
-      if (options.ngoId) {
-        if (d.reservedByNgoId !== options.ngoId) return false;
+      if (options.ngoId && d.reservedByNgoId !== options.ngoId) {
+        return false;
       }
 
-      // 5. Volunteer ID filter
-      if (options.volunteerId) {
-        if (d.assignedVolunteerId !== options.volunteerId) return false;
+      if (options.volunteerId && d.assignedVolunteerId !== options.volunteerId) {
+        return false;
       }
 
-      // 6. Status filter
-      if (options.status && options.status !== 'all') {
-        if (d.status !== options.status) return false;
+      if (options.status && options.status !== 'all' && d.status !== options.status) {
+        return false;
       }
 
-      // 7. Origin filter (curated demo vs user-created)
-      if (options.origin && options.origin !== 'all') {
-        if (d.origin !== options.origin) return false;
+      if (options.origin && options.origin !== 'all' && d.origin !== options.origin) {
+        return false;
       }
 
       return true;
@@ -104,7 +252,8 @@ export class AnalyticsService {
   }
 
   /**
-   * Calculates Food Waste Overview KPIs.
+   * Calculates core Food Waste Overview KPIs from a consistent donation cohort.
+   * Recovery Rate = (Confirmed delivered kg across cohort) / (Valid logged surplus kg across cohort).
    */
   public getFoodWasteKpis(options?: Partial<AnalyticsFilterOptions>): FoodWasteKpis {
     const rawDonations = donationRepository.findAll();
@@ -138,19 +287,17 @@ export class AnalyticsService {
     let pickedUpKg = 0;
     let failedCount = 0;
     let completedDeliveriesCount = 0;
-
+    let validCohortRecords = 0;
     const deliveryDurationsMinutes: number[] = [];
 
     filtered.forEach((d) => {
-      // Nominal weight recorded by donor
-      const nominalKg = d.quantity.measuredKg || d.quantity.donorEstimatedKg || 0;
+      const nominalKg = getNominalSurplusKg(d);
 
-      // Do not count explicit donor-cancelled lots as valid surplus intake
       if (d.status !== 'cancelled_by_donor') {
         totalSurplusRecordedKg += nominalKg;
+        validCohortRecords++;
       }
 
-      // Pending breakdown
       if (d.status === 'available') {
         availableKg += nominalKg;
       } else if (d.status === 'reserved') {
@@ -162,26 +309,18 @@ export class AnalyticsService {
         d.status === 'in_transit' ||
         d.status === 'awaiting_ngo_confirmation'
       ) {
-        pickedUpKg += d.quantity.pickupConfirmedKg || nominalKg;
+        pickedUpKg += d.quantity.pickupConfirmedKg ?? nominalKg;
       } else if (d.status === 'delivered') {
         completedDeliveriesCount++;
-        const receivedKg =
-          d.quantity.deliveredKg ||
-          d.quantity.pickupConfirmedKg ||
-          d.quantity.measuredKg ||
-          d.quantity.donorEstimatedKg;
-        totalDeliveredKg += receivedKg;
+        totalDeliveredKg += getConfirmedDeliveredKg(d);
 
-        // Calculate delivery transit time from timeline
         const pickedUpEntry = d.timeline.find((t) => t.status === 'picked_up');
         const deliveredEntry = d.timeline.find((t) => t.status === 'delivered');
-
         if (pickedUpEntry && deliveredEntry) {
           const tPickup = new Date(pickedUpEntry.timestamp).getTime();
           const tDelivered = new Date(deliveredEntry.timestamp).getTime();
-          if (!isNaN(tPickup) && !isNaN(tDelivered) && tDelivered > tPickup) {
-            const diffMins = Math.round((tDelivered - tPickup) / (1000 * 60));
-            // Realistic transit window filter (between 5 mins and 8 hours)
+          if (!Number.isNaN(tPickup) && !Number.isNaN(tDelivered) && tDelivered > tPickup) {
+            const diffMins = (tDelivered - tPickup) / (1000 * 60);
             if (diffMins >= 5 && diffMins <= 480) {
               deliveryDurationsMinutes.push(diffMins);
             }
@@ -205,21 +344,21 @@ export class AnalyticsService {
     }
 
     return {
-      totalSurplusRecordedKg: Math.round(totalSurplusRecordedKg * 10) / 10,
-      totalDeliveredKg: Math.round(totalDeliveredKg * 10) / 10,
+      totalSurplusRecordedKg: round2(totalSurplusRecordedKg),
+      totalDeliveredKg: round2(totalDeliveredKg),
       recoveryRatePct,
       pendingQuantitiesKg: {
-        available: Math.round(availableKg * 10) / 10,
-        reserved: Math.round(reservedKg * 10) / 10,
-        assigned: Math.round(assignedKg * 10) / 10,
-        pickedUp: Math.round(pickedUpKg * 10) / 10,
-        totalPending: Math.round(totalPending * 10) / 10,
+        available: round2(availableKg),
+        reserved: round2(reservedKg),
+        assigned: round2(assignedKg),
+        pickedUp: round2(pickedUpKg),
+        totalPending: round2(totalPending),
       },
       failedPickupsCount: failedCount,
       averageDeliveryMinutes,
       completedDeliveriesCount,
-      totalRecordsCount: filtered.length,
-      hasSufficientData: filtered.length > 0,
+      totalRecordsCount: validCohortRecords,
+      hasSufficientData: validCohortRecords > 0,
     };
   }
 
@@ -232,18 +371,7 @@ export class AnalyticsService {
     const rawDonations = donationRepository.findAll();
     const filtered = this.filterDonations(rawDonations, options);
 
-    const categories: FoodCategory[] = [
-      'prepared_meals',
-      'bakery_grains',
-      'fresh_produce',
-      'dairy_chilled',
-      'packaged_dry',
-    ];
-
-    const categoryMap: Record<
-      FoodCategory,
-      { recorded: number; delivered: number; pending: number }
-    > = {
+    const categoryMap: Record<FoodCategory, { recorded: number; delivered: number; pending: number }> = {
       prepared_meals: { recorded: 0, delivered: 0, pending: 0 },
       bakery_grains: { recorded: 0, delivered: 0, pending: 0 },
       fresh_produce: { recorded: 0, delivered: 0, pending: 0 },
@@ -254,42 +382,32 @@ export class AnalyticsService {
     let grandTotalRecorded = 0;
 
     filtered.forEach((d) => {
-      const weight = d.quantity.measuredKg || d.quantity.donorEstimatedKg || 0;
-      if (categoryMap[d.foodCategory]) {
-        if (d.status !== 'cancelled_by_donor') {
-          categoryMap[d.foodCategory].recorded += weight;
-          grandTotalRecorded += weight;
-        }
+      const weight = getNominalSurplusKg(d);
+      const bucket = categoryMap[d.foodCategory];
+      if (!bucket) return;
 
-        if (d.status === 'delivered') {
-          const deliveredKg =
-            d.quantity.deliveredKg ||
-            d.quantity.pickupConfirmedKg ||
-            d.quantity.measuredKg ||
-            d.quantity.donorEstimatedKg;
-          categoryMap[d.foodCategory].delivered += deliveredKg;
-        } else if (
-          ['available', 'reserved', 'assigned', 'arrived_at_donor', 'picked_up', 'in_transit'].includes(
-            d.status
-          )
-        ) {
-          categoryMap[d.foodCategory].pending += weight;
-        }
+      if (d.status !== 'cancelled_by_donor') {
+        bucket.recorded += weight;
+        grandTotalRecorded += weight;
+      }
+
+      if (d.status === 'delivered') {
+        bucket.delivered += getConfirmedDeliveredKg(d);
+      } else if (PENDING_PIPELINE_STATUSES.includes(d.status)) {
+        bucket.pending += weight;
       }
     });
 
-    return categories.map((cat) => {
+    return ALL_FOOD_CATEGORIES.map((cat) => {
       const item = categoryMap[cat];
       const pct =
-        grandTotalRecorded > 0
-          ? Math.round((item.recorded / grandTotalRecorded) * 100)
-          : 0;
+        grandTotalRecorded > 0 ? Math.round((item.recorded / grandTotalRecorded) * 100) : 0;
 
       return {
         category: cat,
-        recordedKg: Math.round(item.recorded * 10) / 10,
-        deliveredKg: Math.round(item.delivered * 10) / 10,
-        pendingKg: Math.round(item.pending * 10) / 10,
+        recordedKg: round2(item.recorded),
+        deliveredKg: round2(item.delivered),
+        pendingKg: round2(item.pending),
         percentageOfTotal: pct,
       };
     });
@@ -326,24 +444,24 @@ export class AnalyticsService {
 
       filtered.forEach((d) => {
         const dCreated = new Date(d.createdAt);
-        if (!isNaN(dCreated.getTime())) {
-          const itemKey = `${dCreated.getFullYear()}-${String(dCreated.getMonth() + 1).padStart(2, '0')}-${String(dCreated.getDate()).padStart(2, '0')}`;
+        if (!Number.isNaN(dCreated.getTime())) {
+          const itemKey = `${dCreated.getFullYear()}-${String(dCreated.getMonth() + 1).padStart(
+            2,
+            '0'
+          )}-${String(dCreated.getDate()).padStart(2, '0')}`;
           if (itemKey === dateKey && d.status !== 'cancelled_by_donor') {
-            dayRecorded += d.quantity.measuredKg || d.quantity.donorEstimatedKg;
+            dayRecorded += getNominalSurplusKg(d);
           }
         }
 
         if (d.status === 'delivered') {
-          const deliveredEntry = d.timeline.find((t) => t.status === 'delivered');
-          const dDelivered = deliveredEntry ? new Date(deliveredEntry.timestamp) : new Date(d.updatedAt);
-          if (!isNaN(dDelivered.getTime())) {
-            const deliveredKey = `${dDelivered.getFullYear()}-${String(dDelivered.getMonth() + 1).padStart(2, '0')}-${String(dDelivered.getDate()).padStart(2, '0')}`;
+          const dDelivered = new Date(getDeliveredTimestampMs(d));
+          if (!Number.isNaN(dDelivered.getTime())) {
+            const deliveredKey = `${dDelivered.getFullYear()}-${String(
+              dDelivered.getMonth() + 1
+            ).padStart(2, '0')}-${String(dDelivered.getDate()).padStart(2, '0')}`;
             if (deliveredKey === dateKey) {
-              dayDelivered +=
-                d.quantity.deliveredKg ||
-                d.quantity.pickupConfirmedKg ||
-                d.quantity.measuredKg ||
-                d.quantity.donorEstimatedKg;
+              dayDelivered += getConfirmedDeliveredKg(d);
             }
           }
         }
@@ -352,8 +470,8 @@ export class AnalyticsService {
       result.push({
         date: dateKey,
         label: weekdayLabel,
-        recordedKg: Math.round(dayRecorded * 10) / 10,
-        deliveredKg: Math.round(dayDelivered * 10) / 10,
+        recordedKg: round2(dayRecorded),
+        deliveredKg: round2(dayDelivered),
       });
     }
 
@@ -361,7 +479,8 @@ export class AnalyticsService {
   }
 
   /**
-   * Day-of-Week cadence distribution to highlight recurring banquet spikes.
+   * Day-of-week distribution tracking distinct calendar dates to distinguish
+   * single high-surplus days from recurring multi-date weekday patterns.
    */
   public getWeekdayDistribution(
     options?: Partial<AnalyticsFilterOptions>
@@ -375,7 +494,7 @@ export class AnalyticsService {
       dayIndex: idx,
       recordedKg: 0,
       count: 0,
-      percentage: 0,
+      dateKeys: new Set<string>(),
     }));
 
     let grandTotal = 0;
@@ -383,24 +502,231 @@ export class AnalyticsService {
     filtered.forEach((d) => {
       if (d.status === 'cancelled_by_donor') return;
       const dDate = new Date(d.createdAt);
-      if (!isNaN(dDate.getTime())) {
+      if (!Number.isNaN(dDate.getTime())) {
         const dayIdx = dDate.getDay();
-        const weight = d.quantity.measuredKg || d.quantity.donorEstimatedKg;
+        const weight = getNominalSurplusKg(d);
         distribution[dayIdx].recordedKg += weight;
         distribution[dayIdx].count += 1;
+        const dateKey = `${dDate.getFullYear()}-${String(dDate.getMonth() + 1).padStart(
+          2,
+          '0'
+        )}-${String(dDate.getDate()).padStart(2, '0')}`;
+        distribution[dayIdx].dateKeys.add(dateKey);
         grandTotal += weight;
       }
     });
 
     return distribution.map((item) => ({
-      ...item,
-      recordedKg: Math.round(item.recordedKg * 10) / 10,
+      day: item.day,
+      dayIndex: item.dayIndex,
+      recordedKg: round2(item.recordedKg),
+      count: item.count,
+      distinctDatesCount: item.dateKeys.size,
       percentage: grandTotal > 0 ? Math.round((item.recordedKg / grandTotal) * 100) : 0,
     }));
   }
 
   /**
-   * Supply versus Demand analysis comparing actual surplus logs with NGO demand requests.
+   * Computes NGO Supply & Demand balance on a normalized, comparable 24-hour daily period.
+   * - Scoped strictly by ngoId (when provided) and data origin across both demands & donations.
+   * - Daily requestedDailyKg targets are compared ONLY against confirmed 'delivered' receipts
+   *   from the last 24 hours (never against 30 days of historical deliveries).
+   * - Pending reservations and disputed/cancelled records are NOT counted as received food.
+   * - Total unmet demand = sum of per-category shortages max(0, reqCat - recCat), so excess
+   *   in one category never masks a shortage in another.
+   */
+  public getNgoSupplyAndDemand(
+    ngoId: string,
+    options?: Partial<Pick<AnalyticsFilterOptions, 'origin' | 'category'>>
+  ): NgoSupplyDemandSummary {
+    const originFilter = options?.origin || 'all';
+    const categoryFilter = options?.category || 'all';
+    const nowMs = Date.now();
+    const dayCutoffMs = nowMs - 24 * 60 * 60 * 1000;
+
+    const allDonations = donationRepository.findAll();
+    const allDemands = demandRepository.findAll();
+
+    const scopedDemands = allDemands.filter((dem) => {
+      if (dem.ngoId !== ngoId) return false;
+      if (dem.status === 'cancelled' || dem.status === 'expired') return false;
+      if (categoryFilter !== 'all' && dem.category !== categoryFilter) return false;
+      if (originFilter === 'curated_demo' && !isDemoDemandRecord(dem)) return false;
+      if (originFilter === 'user_created' && isDemoDemandRecord(dem)) return false;
+      return true;
+    });
+
+    const scopedDonations = allDonations.filter((d) => {
+      if (d.reservedByNgoId !== ngoId) return false;
+      if (categoryFilter !== 'all' && d.foodCategory !== categoryFilter) return false;
+      if (originFilter !== 'all' && d.origin !== originFilter) return false;
+      return true;
+    });
+
+    const categoryTotals: Record<
+      FoodCategory,
+      { supply24h: number; reservedPending: number; received24h: number; requestedDaily: number }
+    > = {
+      prepared_meals: { supply24h: 0, reservedPending: 0, received24h: 0, requestedDaily: 0 },
+      bakery_grains: { supply24h: 0, reservedPending: 0, received24h: 0, requestedDaily: 0 },
+      fresh_produce: { supply24h: 0, reservedPending: 0, received24h: 0, requestedDaily: 0 },
+      dairy_chilled: { supply24h: 0, reservedPending: 0, received24h: 0, requestedDaily: 0 },
+      packaged_dry: { supply24h: 0, reservedPending: 0, received24h: 0, requestedDaily: 0 },
+    };
+
+    let demoDemandKg = 0;
+    let liveDemandKg = 0;
+    let includesDemoData = false;
+
+    scopedDemands.forEach((dem) => {
+      const bucket = categoryTotals[dem.category];
+      if (!bucket) return;
+      bucket.requestedDaily += dem.requestedDailyKg;
+      if (isDemoDemandRecord(dem)) {
+        demoDemandKg += dem.requestedDailyKg;
+        includesDemoData = true;
+      } else {
+        liveDemandKg += dem.requestedDailyKg;
+      }
+    });
+
+    scopedDonations.forEach((d) => {
+      const bucket = categoryTotals[d.foodCategory];
+      if (!bucket) return;
+
+      const createdMs = new Date(d.createdAt).getTime();
+      if (d.origin === 'curated_demo') {
+        includesDemoData = true;
+      }
+
+      if (d.status !== 'cancelled_by_donor' && !Number.isNaN(createdMs) && createdMs >= dayCutoffMs) {
+        bucket.supply24h += getNominalSurplusKg(d);
+      }
+
+      // Only in-flight non-disputed, non-cancelled claims count as Pending Incoming
+      if (INCOMING_NGO_STATUSES.includes(d.status)) {
+        bucket.reservedPending += d.quantity.pickupConfirmedKg ?? getNominalSurplusKg(d);
+      }
+
+      // Only NGO-confirmed deliveries within the matching 24h daily window count as received
+      if (d.status === 'delivered') {
+        const deliveredMs = getDeliveredTimestampMs(d);
+        if (!Number.isNaN(deliveredMs) && deliveredMs >= dayCutoffMs) {
+          bucket.received24h += getConfirmedDeliveredKg(d);
+        }
+      }
+    });
+
+    let totalDemandRaw = 0;
+    let totalSupplyRaw = 0;
+    let totalReceivedRaw = 0;
+    let totalPendingRaw = 0;
+    let totalCategoryUnmetRaw = 0;
+
+    const metrics: SupplyVsDemandMetric[] = ALL_FOOD_CATEGORIES.map((cat) => {
+      const item = categoryTotals[cat];
+      const unmetRaw = Math.max(0, item.requestedDaily - item.received24h);
+      const excessRaw = Math.max(0, item.received24h - item.requestedDaily);
+      const coverageRatioPct =
+        item.requestedDaily > 0
+          ? Math.min(100, Math.round((item.received24h / item.requestedDaily) * 100))
+          : null;
+
+      totalDemandRaw += item.requestedDaily;
+      totalSupplyRaw += item.supply24h;
+      totalReceivedRaw += item.received24h;
+      totalPendingRaw += item.reservedPending;
+      totalCategoryUnmetRaw += unmetRaw;
+
+      return {
+        category: cat,
+        supplyRecordedKg: round2(item.supply24h),
+        demandRequestedKg: round2(item.requestedDaily),
+        reservedKg: round2(item.reservedPending),
+        receivedKg: round2(item.received24h),
+        excessReceivedKg: round2(excessRaw),
+        unfulfilledDemandKg: round2(unmetRaw),
+        coverageRatioPct,
+      };
+    });
+
+    const overallCoveragePct =
+      totalDemandRaw > 0
+        ? Math.min(100, Math.round(((totalDemandRaw - totalCategoryUnmetRaw) / totalDemandRaw) * 100))
+        : null;
+
+    return {
+      reportingPeriodLabel: 'Daily targets vs. last 24 hours confirmed receipts',
+      metrics,
+      totalDemandKg: round2(totalDemandRaw),
+      totalSupplyKg: round2(totalSupplyRaw),
+      totalReceivedKg: round2(totalReceivedRaw),
+      totalPendingIncomingKg: round2(totalPendingRaw),
+      totalUnfulfilledKg: round2(totalCategoryUnmetRaw),
+      netAggregateDeficitKg: round2(Math.max(0, totalDemandRaw - totalReceivedRaw)),
+      overallCoveragePct,
+      hasActiveDemand: totalDemandRaw > 0,
+      includesDemoData,
+      demoDemandKg: round2(demoDemandKg),
+      liveDemandKg: round2(liveDemandKg),
+    };
+  }
+
+  /**
+   * Separate multi-day historical confirmed receipts for an NGO without inventing
+   * extrapolated multi-day demand totals from requestedDailyKg.
+   */
+  public getNgoHistoricalReceipts(
+    ngoId: string,
+    options?: Partial<Pick<AnalyticsFilterOptions, 'timeRange' | 'origin'>>
+  ): NgoHistoricalReceiptsSummary {
+    const timeRange = options?.timeRange || '30d';
+    const origin = options?.origin || 'all';
+
+    const scoped = this.filterDonations(donationRepository.findAll(), {
+      timeRange,
+      origin,
+      ngoId,
+      status: 'delivered',
+    });
+
+    const map: Record<FoodCategory, { received: number; count: number }> = {
+      prepared_meals: { received: 0, count: 0 },
+      bakery_grains: { received: 0, count: 0 },
+      fresh_produce: { received: 0, count: 0 },
+      dairy_chilled: { received: 0, count: 0 },
+      packaged_dry: { received: 0, count: 0 },
+    };
+
+    let totalReceived = 0;
+    let includesDemoData = false;
+
+    scoped.forEach((d) => {
+      if (d.origin === 'curated_demo') includesDemoData = true;
+      const kg = getConfirmedDeliveredKg(d);
+      totalReceived += kg;
+      if (map[d.foodCategory]) {
+        map[d.foodCategory].received += kg;
+        map[d.foodCategory].count += 1;
+      }
+    });
+
+    return {
+      timeRange,
+      totalReceivedKg: round2(totalReceived),
+      completedDeliveriesCount: scoped.length,
+      byCategory: ALL_FOOD_CATEGORIES.map((cat) => ({
+        category: cat,
+        receivedKg: round2(map[cat].received),
+        deliveriesCount: map[cat].count,
+      })),
+      includesDemoData,
+    };
+  }
+
+  /**
+   * Backward-compatible Supply vs Demand helper. Enforces scope by ngoId and origin,
+   * and compares active daily demands only against confirmed 24h deliveries.
    */
   public getSupplyVsDemand(options?: Partial<AnalyticsFilterOptions>): {
     metrics: SupplyVsDemandMetric[];
@@ -408,197 +734,193 @@ export class AnalyticsService {
     totalSupplyKg: number;
     totalReceivedKg: number;
     totalUnfulfilledKg: number;
-    overallCoveragePct: number;
+    netAggregateDeficitKg: number;
+    overallCoveragePct: number | null;
   } {
-    const rawDonations = donationRepository.findAll();
-    const rawDemands = demandRepository.findAll();
+    const targetNgoId = options?.ngoId;
+    if (targetNgoId) {
+      const scoped = this.getNgoSupplyAndDemand(targetNgoId, {
+        origin: options?.origin,
+        category: options?.category,
+      });
+      return {
+        metrics: scoped.metrics,
+        totalDemandKg: scoped.totalDemandKg,
+        totalSupplyKg: scoped.totalSupplyKg,
+        totalReceivedKg: scoped.totalReceivedKg,
+        totalUnfulfilledKg: scoped.totalUnfulfilledKg,
+        netAggregateDeficitKg: scoped.netAggregateDeficitKg,
+        overallCoveragePct: scoped.overallCoveragePct,
+      };
+    }
 
-    const filteredDonations = this.filterDonations(rawDonations, options);
+    // Without ngoId, only aggregate non-cancelled active demands matching origin/category vs 24h receipts
+    const originFilter = options?.origin || 'all';
+    const categoryFilter = options?.category || 'all';
+    const dayCutoffMs = Date.now() - 24 * 60 * 60 * 1000;
 
-    const categories: FoodCategory[] = [
-      'prepared_meals',
-      'bakery_grains',
-      'fresh_produce',
-      'dairy_chilled',
-      'packaged_dry',
-    ];
-
-    const categorySupply: Record<
-      FoodCategory,
-      { supply: number; reserved: number; received: number }
-    > = {
-      prepared_meals: { supply: 0, reserved: 0, received: 0 },
-      bakery_grains: { supply: 0, reserved: 0, received: 0 },
-      fresh_produce: { supply: 0, reserved: 0, received: 0 },
-      dairy_chilled: { supply: 0, reserved: 0, received: 0 },
-      packaged_dry: { supply: 0, reserved: 0, received: 0 },
-    };
-
-    filteredDonations.forEach((d) => {
-      const weight = d.quantity.measuredKg || d.quantity.donorEstimatedKg;
-      if (categorySupply[d.foodCategory]) {
-        if (d.status !== 'cancelled_by_donor') {
-          categorySupply[d.foodCategory].supply += weight;
-        }
-        if (['reserved', 'assigned', 'arrived_at_donor', 'picked_up', 'in_transit'].includes(d.status)) {
-          categorySupply[d.foodCategory].reserved += weight;
-        }
-        if (d.status === 'delivered') {
-          const received =
-            d.quantity.deliveredKg ||
-            d.quantity.pickupConfirmedKg ||
-            d.quantity.measuredKg ||
-            d.quantity.donorEstimatedKg;
-          categorySupply[d.foodCategory].received += received;
-        }
-      }
+    const demands = demandRepository.findAll().filter((dem) => {
+      if (dem.status === 'cancelled' || dem.status === 'expired') return false;
+      if (categoryFilter !== 'all' && dem.category !== categoryFilter) return false;
+      if (originFilter === 'curated_demo' && !isDemoDemandRecord(dem)) return false;
+      if (originFilter === 'user_created' && isDemoDemandRecord(dem)) return false;
+      return true;
     });
 
-    const categoryDemand: Record<FoodCategory, number> = {
-      prepared_meals: 0,
-      bakery_grains: 0,
-      fresh_produce: 0,
-      dairy_chilled: 0,
-      packaged_dry: 0,
+    const donations = this.filterDonations(donationRepository.findAll(), {
+      category: categoryFilter,
+      origin: originFilter,
+    });
+
+    const catMap: Record<FoodCategory, { supply: number; reserved: number; received: number; demand: number }> = {
+      prepared_meals: { supply: 0, reserved: 0, received: 0, demand: 0 },
+      bakery_grains: { supply: 0, reserved: 0, received: 0, demand: 0 },
+      fresh_produce: { supply: 0, reserved: 0, received: 0, demand: 0 },
+      dairy_chilled: { supply: 0, reserved: 0, received: 0, demand: 0 },
+      packaged_dry: { supply: 0, reserved: 0, received: 0, demand: 0 },
     };
 
-    rawDemands.forEach((dem) => {
-      if (categoryDemand[dem.category] !== undefined) {
-        categoryDemand[dem.category] += dem.requestedDailyKg;
+    demands.forEach((dem) => {
+      if (catMap[dem.category]) catMap[dem.category].demand += dem.requestedDailyKg;
+    });
+
+    donations.forEach((d) => {
+      const b = catMap[d.foodCategory];
+      if (!b) return;
+      const createdMs = new Date(d.createdAt).getTime();
+      if (d.status !== 'cancelled_by_donor' && !Number.isNaN(createdMs) && createdMs >= dayCutoffMs) {
+        b.supply += getNominalSurplusKg(d);
+      }
+      if (INCOMING_NGO_STATUSES.includes(d.status)) {
+        b.reserved += d.quantity.pickupConfirmedKg ?? getNominalSurplusKg(d);
+      }
+      if (d.status === 'delivered') {
+        const delMs = getDeliveredTimestampMs(d);
+        if (!Number.isNaN(delMs) && delMs >= dayCutoffMs) {
+          b.received += getConfirmedDeliveredKg(d);
+        }
       }
     });
 
     let totalDemand = 0;
     let totalSupply = 0;
     let totalReceived = 0;
+    let totalUnmet = 0;
 
-    const metrics: SupplyVsDemandMetric[] = categories.map((cat) => {
-      const s = categorySupply[cat];
-      const dReq = categoryDemand[cat];
-      const unfulfilled = Math.max(0, dReq - s.received);
-      const coverage = dReq > 0 ? Math.round((s.received / dReq) * 100) : 100;
+    const metrics: SupplyVsDemandMetric[] = ALL_FOOD_CATEGORIES.map((cat) => {
+      const s = catMap[cat];
+      const unmet = Math.max(0, s.demand - s.received);
+      const excess = Math.max(0, s.received - s.demand);
+      const cov = s.demand > 0 ? Math.min(100, Math.round((s.received / s.demand) * 100)) : null;
 
-      totalDemand += dReq;
+      totalDemand += s.demand;
       totalSupply += s.supply;
       totalReceived += s.received;
+      totalUnmet += unmet;
 
       return {
         category: cat,
-        supplyRecordedKg: Math.round(s.supply * 10) / 10,
-        demandRequestedKg: Math.round(dReq * 10) / 10,
-        reservedKg: Math.round(s.reserved * 10) / 10,
-        receivedKg: Math.round(s.received * 10) / 10,
-        unfulfilledDemandKg: Math.round(unfulfilled * 10) / 10,
-        coverageRatioPct: coverage,
+        supplyRecordedKg: round2(s.supply),
+        demandRequestedKg: round2(s.demand),
+        reservedKg: round2(s.reserved),
+        receivedKg: round2(s.received),
+        excessReceivedKg: round2(excess),
+        unfulfilledDemandKg: round2(unmet),
+        coverageRatioPct: cov,
       };
     });
 
-    const overallCoveragePct =
-      totalDemand > 0 ? Math.round((totalReceived / totalDemand) * 100) : 100;
-
     return {
       metrics,
-      totalDemandKg: Math.round(totalDemand * 10) / 10,
-      totalSupplyKg: Math.round(totalSupply * 10) / 10,
-      totalReceivedKg: Math.round(totalReceived * 10) / 10,
-      totalUnfulfilledKg: Math.max(0, Math.round((totalDemand - totalReceived) * 10) / 10),
-      overallCoveragePct,
+      totalDemandKg: round2(totalDemand),
+      totalSupplyKg: round2(totalSupply),
+      totalReceivedKg: round2(totalReceived),
+      totalUnfulfilledKg: round2(totalUnmet),
+      netAggregateDeficitKg: round2(Math.max(0, totalDemand - totalReceived)),
+      overallCoveragePct:
+        totalDemand > 0 ? Math.min(100, Math.round(((totalDemand - totalUnmet) / totalDemand) * 100)) : null,
     };
   }
 
   /**
-   * Detects verifiable recurring surplus patterns from underlying records.
-   * Requires a minimum threshold of sample records to avoid claiming false patterns.
+   * Generates rule-based, verifiable observations requiring >= 3 valid records
+   * and distinguishing single-day spikes from multi-date recurring weekday patterns.
    */
   public getRecurringPatterns(
     options?: Partial<AnalyticsFilterOptions>
   ): RecurringPatternInsight[] {
-    const rawDonations = donationRepository.findAll();
-    const filtered = this.filterDonations(rawDonations, options);
-
+    const valid = this.filterDonations(donationRepository.findAll(), options).filter(
+      (d) => d.status !== 'cancelled_by_donor'
+    );
     const insights: RecurringPatternInsight[] = [];
+    if (valid.length < 3) return insights;
 
-    if (filtered.length < 3) {
-      return insights; // Insufficient data to assert verified recurring patterns
-    }
-
-    // 1. Check weekday concentration (e.g. Friday banquet spike)
+    const windowLabel = formatWindowLabel(options?.timeRange);
     const weekdays = this.getWeekdayDistribution(options);
     const peakDay = [...weekdays].sort((a, b) => b.recordedKg - a.recordedKg)[0];
 
-    if (peakDay && peakDay.percentage >= 25 && peakDay.count >= 2) {
+    if (peakDay && peakDay.percentage >= 25 && peakDay.count >= 2 && (peakDay.distinctDatesCount || 0) >= 2) {
       insights.push({
         id: `pat_weekday_${peakDay.dayIndex}`,
         type: 'weekday_cadence',
-        title: `${peakDay.day} Surplus Concentration`,
-        description: `${peakDay.day} records account for ${peakDay.percentage}% of weekly surplus volume (${peakDay.recordedKg} kg across ${peakDay.count} donations).`,
+        title: `${peakDay.day} Recurring Surplus`,
+        description: `${peakDay.day} listings make up ${peakDay.percentage}% of surplus volume (${peakDay.recordedKg} kg across ${peakDay.distinctDatesCount} separate dates).`,
         supportingRecordCount: peakDay.count,
-        analysisPeriod: options?.timeRange ? `Last ${options.timeRange}` : 'Historical baseline',
-        confidenceScore: 0.92,
-        evidenceDetails: `Identified from ${peakDay.count} distinct listings logged on ${peakDay.day}s.`,
+        analysisPeriod: windowLabel,
+        confidenceScore: 0,
+        evidenceDetails: `Observed across ${peakDay.count} listings on ${peakDay.distinctDatesCount} distinct ${peakDay.day} dates.`,
       });
     }
 
-    // 2. Check category concentration (e.g. prepared meals dominant)
-    const catAnalysis = this.getCategoryAnalysis(options);
-    const topCat = [...catAnalysis].sort((a, b) => b.recordedKg - a.recordedKg)[0];
-
+    const topCat = [...this.getCategoryAnalysis(options)].sort((a, b) => b.recordedKg - a.recordedKg)[0];
     if (topCat && topCat.percentageOfTotal >= 35 && topCat.recordedKg > 0) {
-      const recordsInCat = filtered.filter((d) => d.foodCategory === topCat.category).length;
-      insights.push({
-        id: `pat_cat_${topCat.category}`,
-        type: 'category_spike',
-        title: `Primary Surplus Category: ${topCat.category.replace(/_/g, ' ')}`,
-        description: `${topCat.category.replace(/_/g, ' ')} constitutes ${topCat.percentageOfTotal}% of total recorded surplus (${topCat.recordedKg} kg).`,
-        supportingRecordCount: recordsInCat,
-        analysisPeriod: 'Cumulative period',
-        confidenceScore: 0.95,
-        evidenceDetails: `Calculated across ${recordsInCat} verified category records.`,
-      });
-    }
-
-    // 3. Check delivery transit efficiency
-    const kpis = this.getFoodWasteKpis(options);
-    if (kpis.averageDeliveryMinutes !== null && kpis.completedDeliveriesCount >= 2) {
-      insights.push({
-        id: 'pat_delivery_window',
-        type: 'location_hub',
-        title: 'Courier Route Efficiency',
-        description: `Average collection-to-shelter transit takes ${kpis.averageDeliveryMinutes} minutes, safely completing within maximum safe thermal windows.`,
-        supportingRecordCount: kpis.completedDeliveriesCount,
-        analysisPeriod: 'Completed deliveries',
-        confidenceScore: 0.96,
-        evidenceDetails: `Derived from verified pickup-to-handover timestamps across ${kpis.completedDeliveriesCount} completed runs.`,
-      });
+      const catCount = valid.filter((d) => d.foodCategory === topCat.category).length;
+      if (catCount >= 2) {
+        insights.push({
+          id: `pat_cat_${topCat.category}`,
+          type: 'category_spike',
+          title: `Highest Surplus Category: ${topCat.category.replace(/_/g, ' ')}`,
+          description: `${topCat.category.replace(/_/g, ' ')} accounts for ${topCat.percentageOfTotal}% of logged surplus (${topCat.recordedKg} kg across ${catCount} listings).`,
+          supportingRecordCount: catCount,
+          analysisPeriod: windowLabel,
+          confidenceScore: 0,
+          evidenceDetails: `Derived from ${catCount} logged listings in ${windowLabel.toLowerCase()}.`,
+        });
+      }
     }
 
     return insights;
   }
 
   /**
-   * "Your Next Better Decision": Generates rule-based, traceable recommendations.
-   * If records are insufficient (< 3), returns an explicit empty/unlocked notice.
+   * Generates up to 3 traceable rule-based recommendations for donors from filtered records.
+   * - Never invents confidence scores (92%/95%/96%) or unverified reduction promises (15%-20%).
+   * - Never infers safety compliance or dispatch times from delivery duration alone.
+   * - Returns explicit insufficient-data guidance when fewer than 3 valid batches exist.
    */
   public getBetterDecisionRecommendations(
     options?: Partial<AnalyticsFilterOptions>
   ): WastePreventionRecommendation[] {
-    const rawDonations = donationRepository.findAll();
-    const filtered = this.filterDonations(rawDonations, options);
+    const valid = this.filterDonations(donationRepository.findAll(), options).filter(
+      (d) => d.status !== 'cancelled_by_donor'
+    );
+    const windowLabel = formatWindowLabel(options?.timeRange);
 
-    // Rule 1: Insufficient data guard
-    if (filtered.length < 3) {
+    if (valid.length < 3) {
       return [
         {
           id: 'rec_insufficient_data',
-          title: 'Awaiting Sufficient Production History',
-          detectedPattern: 'Insufficient historical donation volume to identify recurring production cycles.',
-          supportingRecordCount: filtered.length,
-          analysisPeriod: 'Current session',
+          title: 'More Surplus Records Needed',
+          detectedPattern: `Only ${valid.length} valid surplus ${
+            valid.length === 1 ? 'listing' : 'listings'
+          } found in ${windowLabel.toLowerCase()}.`,
+          supportingRecordCount: valid.length,
+          analysisPeriod: windowLabel,
           suggestedAction:
-            'Continue recording surplus batches. Once 3 or more surplus records are logged, personalized kitchen calibration insights will unlock.',
+            'Log at least 3 surplus batches in this period to unlock category and weekday planning suggestions.',
           confidenceIndicator: 'emerging',
-          confidenceScore: 0.2,
-          targetAudience: 'all',
+          confidenceScore: 0,
+          targetAudience: 'donor',
           hasSufficientEvidence: false,
         },
       ];
@@ -606,75 +928,127 @@ export class AnalyticsService {
 
     const recommendations: WastePreventionRecommendation[] = [];
 
-    // Rule 2: Cooked food holding & portioning recommendation
-    const preparedMeals = filtered.filter((d) => d.foodCategory === 'prepared_meals');
-    if (preparedMeals.length >= 2) {
-      const totalPrepKg = preparedMeals.reduce(
-        (sum, d) => sum + (d.quantity.measuredKg || d.quantity.donorEstimatedKg),
-        0
+    // Rule 1: Highest-volume category observation
+    const categories = this.getCategoryAnalysis(options);
+    const topCategory = [...categories].sort((a, b) => b.recordedKg - a.recordedKg)[0];
+    if (topCategory && topCategory.recordedKg > 0) {
+      const catRecords = valid.filter((d) => d.foodCategory === topCategory.category);
+      if (catRecords.length >= 2) {
+        const categoryActionMap: Record<FoodCategory, string> = {
+          prepared_meals:
+            'Review batch sizes and split large tray preparations closer to meal service times when repeat leftovers occur.',
+          bakery_grains:
+            'Adjust end-of-day bake quantities or prioritize items with longer ambient shelf stability for afternoon service.',
+          fresh_produce:
+            'Inspect cold-room stock rotation early in the day and list fragile produce earlier in the pickup window.',
+          dairy_chilled:
+            'Audit chilled stock par levels before reorder cycles and post near-deadline lots early to allow refrigerated pickup.',
+          packaged_dry:
+            'Review pantry stock rotation schedules and flag surplus sealed sacks ahead of monthly inventory counts.',
+        };
+
+        recommendations.push({
+          id: `rec_top_category_${topCategory.category}`,
+          title: `Focus on ${topCategory.category.replace(/_/g, ' ')}`,
+          detectedPattern: `${topCategory.category.replace(/_/g, ' ')} represents ${
+            topCategory.percentageOfTotal
+          }% of your logged surplus (${formatKg(topCategory.recordedKg)} kg across ${catRecords.length} batches).`,
+          supportingRecordCount: catRecords.length,
+          analysisPeriod: windowLabel,
+          suggestedAction: categoryActionMap[topCategory.category],
+          confidenceIndicator: 'high',
+          confidenceScore: 0,
+          category: topCategory.category,
+          targetAudience: 'donor',
+          hasSufficientEvidence: true,
+        });
+      }
+    }
+
+    // Rule 2: Weekday pattern vs single-day peak
+    const weekdays = this.getWeekdayDistribution(options);
+    const peakDay = [...weekdays].sort((a, b) => b.recordedKg - a.recordedKg)[0];
+    if (peakDay && peakDay.recordedKg > 0 && peakDay.percentage >= 30) {
+      const distinctDates = peakDay.distinctDatesCount || 0;
+      if (distinctDates >= 2 && peakDay.count >= 2) {
+        recommendations.push({
+          id: `rec_weekday_recurring_${peakDay.dayIndex}`,
+          title: `Recurring ${peakDay.day} Surplus`,
+          detectedPattern: `${peakDay.day} accounts for ${peakDay.percentage}% of logged volume (${formatKg(peakDay.recordedKg)} kg across ${distinctDates} separate ${peakDay.day}s).`,
+          supportingRecordCount: peakDay.count,
+          analysisPeriod: windowLabel,
+          suggestedAction: `Compare ${peakDay.day} prep quantities against actual guest attendance and schedule pickup windows before peak kitchen closing.`,
+          confidenceIndicator: 'high',
+          confidenceScore: 0,
+          targetAudience: 'donor',
+          hasSufficientEvidence: true,
+        });
+      } else {
+        recommendations.push({
+          id: `rec_weekday_single_${peakDay.dayIndex}`,
+          title: `Single-Day Peak on ${peakDay.day}`,
+          detectedPattern: `${formatKg(peakDay.recordedKg)} kg (${peakDay.percentage}% of period total) was logged on a single ${peakDay.day} (${peakDay.count} ${
+            peakDay.count === 1 ? 'listing' : 'listings'
+          }).`,
+          supportingRecordCount: peakDay.count,
+          analysisPeriod: windowLabel,
+          suggestedAction:
+            'Monitor upcoming weeks before treating this single-day spike as a recurring production habit.',
+          confidenceIndicator: 'medium',
+          confidenceScore: 0,
+          targetAudience: 'donor',
+          hasSufficientEvidence: true,
+        });
+      }
+    }
+
+    // Rule 3: Unrecovered / missed / incomplete listings follow-up
+    const unrecovered = valid.filter((d) =>
+      ['pickup_failed', 'cancelled_by_ngo', 'disputed', 'delivery_issue'].includes(d.status)
+    );
+    if (unrecovered.length > 0) {
+      const unrecoveredKg = round2(
+        unrecovered.reduce((sum, d) => sum + getNominalSurplusKg(d), 0)
       );
       recommendations.push({
-        id: 'rec_prepared_staggered_cooking',
-        title: 'Surplus Grain & Curry Calibration: Staggered Preparation',
-        detectedPattern: `Cooked prepared meals generate ${Math.round(totalPrepKg)} kg across ${preparedMeals.length} recorded events.`,
-        supportingRecordCount: preparedMeals.length,
-        analysisPeriod: 'Selected filter window',
+        id: 'rec_unrecovered_follow_up',
+        title: 'Review Uncompleted Handovers',
+        detectedPattern: `${unrecovered.length} logged ${
+          unrecovered.length === 1 ? 'batch' : 'batches'
+        } (${formatKg(unrecoveredKg)} kg) ended in failed pickup, issue report, or release.`,
+        supportingRecordCount: unrecovered.length,
+        analysisPeriod: windowLabel,
         suggestedAction:
-          'Consider batch cooking in 2 staggered intervals (e.g., 11:30 and 13:00) rather than a single large morning batch. This preserves fresh holding time and curbs end-of-buffet waste by 15%–20%.',
-        confidenceIndicator: 'high',
-        confidenceScore: 0.92,
-        category: 'prepared_meals',
+          'Post surplus earlier with sealed packaging and clear pickup instructions so volunteers and NGOs have enough handover margin.',
+        confidenceIndicator: 'medium',
+        confidenceScore: 0,
         targetAudience: 'donor',
         hasSufficientEvidence: true,
       });
+    } else {
+      const unweighedCount = valid.filter((d) => d.quantity.measuredKg === undefined).length;
+      if (unweighedCount > 0) {
+        recommendations.push({
+          id: 'rec_weigh_batches',
+          title: 'Log Weighed Quantities When Possible',
+          detectedPattern: `${unweighedCount} of ${valid.length} logged batches relied on estimated weight without a measured kg entry.`,
+          supportingRecordCount: unweighedCount,
+          analysisPeriod: windowLabel,
+          suggestedAction:
+            'Weigh packed crates before posting when a scale is available to keep recovery rate tracking accurate.',
+          confidenceIndicator: 'medium',
+          confidenceScore: 0,
+          targetAudience: 'donor',
+          hasSufficientEvidence: true,
+        });
+      }
     }
 
-    // Rule 3: Bakery production adjustment
-    const bakeryLots = filtered.filter((d) => d.foodCategory === 'bakery_grains');
-    if (bakeryLots.length >= 2) {
-      const totalBakeryKg = bakeryLots.reduce(
-        (sum, d) => sum + (d.quantity.measuredKg || d.quantity.donorEstimatedKg),
-        0
-      );
-      recommendations.push({
-        id: 'rec_bakery_sourdough_priority',
-        title: 'Artisan Bakery Yield Scheduling',
-        detectedPattern: `Bakery surpluses average ${Math.round(totalBakeryKg / bakeryLots.length)} kg per logged bake cycle.`,
-        supportingRecordCount: bakeryLots.length,
-        analysisPeriod: 'Selected filter window',
-        suggestedAction:
-          'Shift par-bake scheduling for high-spoilage items (e.g. croissants, brioche) to morning counter demand, and prioritize long-fermentation whole wheat loaves for afternoon shelves.',
-        confidenceIndicator: 'high',
-        confidenceScore: 0.88,
-        category: 'bakery_grains',
-        targetAudience: 'donor',
-        hasSufficientEvidence: true,
-      });
-    }
-
-    // Rule 4: Dispatch window optimization
-    const kpis = this.getFoodWasteKpis(options);
-    if (kpis.averageDeliveryMinutes !== null && kpis.completedDeliveriesCount >= 2) {
-      recommendations.push({
-        id: 'rec_dispatch_window_opt',
-        title: 'Optimal Dispatch Window: Mid-Afternoon Handover',
-        detectedPattern: `Verified deliveries average ${kpis.averageDeliveryMinutes} minutes from courier collection to shelter dining room.`,
-        supportingRecordCount: kpis.completedDeliveriesCount,
-        analysisPeriod: 'Completed deliveries',
-        suggestedAction:
-          'Schedule pickup calls before 15:00 to avoid rush-hour transit bottlenecks, ensuring hot-held food arrives with at least 1.5 hours remaining in its safe holding window.',
-        confidenceIndicator: 'high',
-        confidenceScore: 0.95,
-        targetAudience: 'all',
-        hasSufficientEvidence: true,
-      });
-    }
-
-    return recommendations;
+    return recommendations.slice(0, 3);
   }
 
   /**
-   * Generates a role-specific analytics summary.
+   * Generates a strict role- and organization-scoped summary.
    */
   public getRoleAnalyticsSummary(
     role: UserRole,
@@ -739,24 +1113,18 @@ export class AnalyticsService {
 
       let totalReceivedKg = 0;
       deliveredClaims.forEach((d) => {
-        totalReceivedKg +=
-          d.quantity.deliveredKg ||
-          d.quantity.pickupConfirmedKg ||
-          d.quantity.measuredKg ||
-          d.quantity.donorEstimatedKg;
+        totalReceivedKg += getConfirmedDeliveredKg(d);
       });
 
-      const supplyDemand = this.getSupplyVsDemand();
+      const supplyDemand = this.getNgoSupplyAndDemand(ngoId);
 
       return {
         role: 'ngo',
         ngoStats: {
-          totalReceivedKg: Math.round(totalReceivedKg * 10) / 10,
+          totalReceivedKg: round2(totalReceivedKg),
           mealsProvided: Math.round(totalReceivedKg / MEAL_PORTION_KG),
-          activeReservationsCount: myClaims.filter((d) =>
-            ['reserved', 'assigned', 'arrived_at_donor', 'picked_up', 'in_transit'].includes(d.status)
-          ).length,
-          demandFulfillmentPct: supplyDemand.overallCoveragePct,
+          activeReservationsCount: myClaims.filter((d) => INCOMING_NGO_STATUSES.includes(d.status)).length,
+          demandFulfillmentPct: supplyDemand.overallCoveragePct ?? 0,
           unfulfilledKg: supplyDemand.totalUnfulfilledKg,
         },
       };
@@ -782,24 +1150,19 @@ export class AnalyticsService {
 
       let deliveredKg = 0;
       completed.forEach((d) => {
-        deliveredKg +=
-          d.quantity.deliveredKg ||
-          d.quantity.pickupConfirmedKg ||
-          d.quantity.measuredKg ||
-          d.quantity.donorEstimatedKg;
+        deliveredKg += getConfirmedDeliveredKg(d);
       });
 
       const totalHandled = completed.length + failed.length;
       const successRatePct =
         totalHandled > 0 ? Math.round((completed.length / totalHandled) * 100) : 100;
-
       const kpis = this.getFoodWasteKpis({ volunteerId });
 
       return {
         role: 'volunteer',
         volunteerStats: {
           completedDeliveriesCount: completed.length,
-          totalDeliveredKg: Math.round(deliveredKg * 10) / 10,
+          totalDeliveredKg: round2(deliveredKg),
           failedPickupsCount: failed.length,
           deliverySuccessRatePct: successRatePct,
           avgDeliveryDurationMinutes: kpis.averageDeliveryMinutes,
@@ -807,12 +1170,8 @@ export class AnalyticsService {
       };
     }
 
-    // Default / Public / Admin platform summary
-    return {
-      role: 'public',
-    };
+    return { role: 'public' };
   }
 }
 
 export const analyticsService = new AnalyticsService();
-
