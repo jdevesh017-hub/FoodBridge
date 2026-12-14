@@ -1,33 +1,91 @@
 import {
   AuditEvent,
+  DietaryTag,
   DiscrepancyReport,
+  FoodCategory,
   FoodDonation,
   ImpactStatistics,
   NgoDemandRequest,
+  PackagingCondition,
+  StorageCondition,
+  TemperatureUnit,
   UserProfile,
   UserRole,
 } from '../types';
 import { BackendMode } from './config';
 
 /**
- * Asynchronous Repository & Backend Provider Contracts (Phase 9A Foundation)
- * Designed so Supabase RPC/PostgREST adapters and localStorage demo adapters share a single
- * interface without altering existing synchronous Phase 1-8 repositories or tests.
+ * Asynchronous Repository & Auth Provider Contracts (Phase 9A/9B Foundation)
+ * Uses official @supabase/supabase-js in 'supabase' mode and localStorage adapters in 'local_demo' mode.
  */
+
+export interface AuthRegistrationInput {
+  email: string;
+  password?: string;
+  role: Exclude<UserRole, 'public'>;
+  fullName: string;
+  phone: string;
+  address: string;
+  lat: number;
+  lng: number;
+  organizationName?: string;
+  organizationType?: 'restaurant' | 'hotel' | 'canteen' | 'caterer' | 'supermarket' | 'bakery';
+  ngoRegistrationNumber?: string;
+  serviceRadiusKm?: number;
+}
+
+export interface AuthSessionResult {
+  success: boolean;
+  user?: UserProfile | null;
+  requiresEmailConfirmation?: boolean;
+  error?: string;
+}
+
+export interface IAsyncAuthGateway {
+  getCurrentSession(): Promise<{ role: UserRole; profile: UserProfile | null; isDemoMode: boolean }>;
+  signUp(input: AuthRegistrationInput): Promise<AuthSessionResult>;
+  signInWithPassword(email: string, password: string): Promise<AuthSessionResult>;
+  completeProfileOnboarding(input: Omit<AuthRegistrationInput, 'password'>): Promise<AuthSessionResult>;
+  signOut(): Promise<void>;
+}
+
+export interface CreateDonationInput {
+  foodName: string;
+  foodCategory: FoodCategory;
+  description: string;
+  dietaryTags: DietaryTag[];
+  donorEstimatedKg: number;
+  measuredKg?: number;
+  storageCondition: StorageCondition;
+  temperatureCelsius?: number;
+  temperatureUnit?: TemperatureUnit;
+  preparationTimestamp: string;
+  isAllergenLabelled: boolean;
+  isCleanPackaged: boolean;
+  packagingCondition: PackagingCondition;
+  pickupWindowStart: string;
+  pickupWindowEnd: string;
+  foodHandlingNotes?: string;
+  bestBeforeTimestamp?: string;
+  specialHandlingNotes?: string;
+  photoUrl?: string;
+}
 
 export interface IAsyncDonationRepository {
   findAll(): Promise<FoodDonation[]>;
   findById(id: string): Promise<FoodDonation | null>;
-  create(donation: FoodDonation): Promise<FoodDonation>;
-  update(id: string, updates: Partial<FoodDonation>): Promise<FoodDonation | null>;
-  delete(id: string): Promise<boolean>;
+  createAtomic(input: CreateDonationInput, legacyFallback?: FoodDonation): Promise<{ success: boolean; donationId?: string; error?: string }>;
+  cancelByDonor(donationId: string, reason?: string): Promise<{ success: boolean; error?: string }>;
+  getContactInfo(donationId: string): Promise<{ donorContactPhone?: string; ngoContactPhone?: string; volunteerPhone?: string }>;
 }
 
 export interface IAsyncUserRepository {
   findById(id: string): Promise<UserProfile | null>;
   findByEmail(email: string): Promise<UserProfile | null>;
-  create(user: UserProfile): Promise<UserProfile>;
-  update(id: string, updates: Partial<UserProfile>): Promise<UserProfile | null>;
+  updateOwnProfile(
+    id: string,
+    updates: Partial<Pick<UserProfile, 'fullName' | 'phone' | 'address' | 'lat' | 'lng'>>
+  ): Promise<UserProfile | null>;
 }
 
 export interface IAsyncReservationRepository {
@@ -70,14 +128,14 @@ export interface IAsyncDeliveryRepository {
     volunteerId: string,
     volunteerName: string,
     confirmedKg?: number,
-    notes?: string
-  ): Promise<{ success: boolean; donation?: FoodDonation; error?: string }>;
+    options?: { pickupTempCelsius?: number; notes?: string }
+  ): Promise<{ success: boolean; error?: string }>;
   confirmArrivalAtNgo(
     donationId: string,
     volunteerId: string,
     volunteerName: string,
     notes?: string
-  ): Promise<{ success: boolean; donation?: FoodDonation; error?: string }>;
+  ): Promise<{ success: boolean; error?: string }>;
   confirmReceipt(
     donationId: string,
     ngoId: string,
@@ -144,6 +202,7 @@ export interface IAsyncPublicImpactGateway {
 
 export interface IBackendProvider {
   readonly mode: BackendMode;
+  readonly auth: IAsyncAuthGateway;
   readonly donations: IAsyncDonationRepository;
   readonly users: IAsyncUserRepository;
   readonly reservations: IAsyncReservationRepository;

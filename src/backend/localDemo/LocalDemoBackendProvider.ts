@@ -6,9 +6,14 @@ import {
   reservationRepository,
   userRepository,
 } from '../../repositories';
+import { authService } from '../../services/authService';
+import { donationService } from '../../services/donationService';
 import { impactService } from '../../services/impactService';
+import { volunteerService } from '../../services/volunteerService';
 import {
+  AuthRegistrationInput,
   IAsyncAuditEventRepository,
+  IAsyncAuthGateway,
   IAsyncDeliveryRepository,
   IAsyncDemandRepository,
   IAsyncDonationRepository,
@@ -19,25 +24,88 @@ import {
 } from '../types';
 
 /**
- * Wraps the existing localStorage demo repositories into the Phase 9A async backend contract.
+ * Wraps the existing localStorage demo repositories and services into the async backend contract.
  * Used exclusively when VITE_BACKEND_MODE resolves to 'local_demo'.
  */
 export class LocalDemoBackendProvider implements IBackendProvider {
   public readonly mode = 'local_demo' as const;
 
+  public readonly auth: IAsyncAuthGateway = {
+    getCurrentSession: async () => authService.getCurrentSession(),
+    signUp: async (input: AuthRegistrationInput) => {
+      const res = authService.register({
+        email: input.email,
+        role: input.role,
+        fullName: input.fullName,
+        phone: input.phone,
+        address: input.address,
+        lat: input.lat,
+        lng: input.lng,
+        organizationName: input.organizationName,
+        organizationType: input.organizationType,
+        ngoRegistrationNumber: input.ngoRegistrationNumber,
+        serviceRadiusKm: input.serviceRadiusKm,
+      });
+      return { success: res.success, user: res.user ?? null, error: res.error };
+    },
+    signInWithPassword: async (email: string) => {
+      const res = authService.signIn(email);
+      return { success: res.success, user: res.user ?? null, error: res.error };
+    },
+    completeProfileOnboarding: async (input) => {
+      const res = authService.register({
+        email: input.email,
+        role: input.role,
+        fullName: input.fullName,
+        phone: input.phone,
+        address: input.address,
+        lat: input.lat,
+        lng: input.lng,
+        organizationName: input.organizationName,
+        organizationType: input.organizationType,
+        ngoRegistrationNumber: input.ngoRegistrationNumber,
+        serviceRadiusKm: input.serviceRadiusKm,
+      });
+      return { success: res.success, user: res.user ?? null, error: res.error };
+    },
+    signOut: async () => {
+      authService.signOut();
+    },
+  };
+
   public readonly donations: IAsyncDonationRepository = {
     findAll: async () => donationRepository.findAll(),
     findById: async (id) => donationRepository.findById(id),
-    create: async (donation) => donationRepository.create(donation),
-    update: async (id, updates) => donationRepository.update(id, updates),
-    delete: async (id) => donationRepository.delete(id),
+    createAtomic: async (_input, legacyFallback) => {
+      if (!legacyFallback) {
+        return { success: false, error: 'Donation payload is required in local demo mode.' };
+      }
+      const created = donationRepository.create(legacyFallback);
+      return { success: true, donationId: created.id };
+    },
+    cancelByDonor: async (donationId, reason) => {
+      const existing = donationRepository.findById(donationId);
+      if (!existing) return { success: false, error: 'Donation not found.' };
+      return donationService.cancelDonationByDonor(
+        donationId,
+        existing.donorId,
+        reason || 'Cancelled by donor'
+      );
+    },
+    getContactInfo: async (donationId) => {
+      const existing = donationRepository.findById(donationId);
+      if (!existing) return {};
+      return {
+        donorContactPhone: existing.donorContactPhone,
+        volunteerPhone: existing.volunteerPhone,
+      };
+    },
   };
 
   public readonly users: IAsyncUserRepository = {
     findById: async (id) => userRepository.findById(id),
     findByEmail: async (email) => userRepository.findByEmail(email),
-    create: async (user) => userRepository.create(user),
-    update: async (id, updates) => userRepository.update(id, updates),
+    updateOwnProfile: async (id, updates) => userRepository.update(id, updates),
   };
 
   public readonly reservations: IAsyncReservationRepository = {
@@ -56,8 +124,8 @@ export class LocalDemoBackendProvider implements IBackendProvider {
     acceptTask: async (donationId, vol) => deliveryRepository.acceptTask(donationId, vol),
     confirmArrivalAtDonor: async (donationId, volId, volName) =>
       deliveryRepository.confirmArrivalAtDonor(donationId, volId, volName),
-    confirmPickup: async (donationId, volId, volName, kg, notes) =>
-      deliveryRepository.confirmPickup(donationId, volId, volName, kg, notes),
+    confirmPickup: async (donationId, volId, volName, kg, options) =>
+      volunteerService.confirmFoodPickup(donationId, volId, volName, kg, options),
     confirmArrivalAtNgo: async (donationId, volId, volName, notes) =>
       deliveryRepository.confirmArrivalAtNgo(donationId, volId, volName, notes),
     confirmReceipt: async (donationId, ngoId, ngoName, params) =>

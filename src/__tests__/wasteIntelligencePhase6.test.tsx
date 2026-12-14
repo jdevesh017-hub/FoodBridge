@@ -1,5 +1,13 @@
 import React from 'react';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterAll, vi } from 'vitest';
+
+// Pin relative seed timestamps to local afternoon before module initialization so
+// running tests near midnight does not split same-day/7d seed cohorts across weekdays.
+vi.hoisted(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(2026, 11, 14, 14, 0, 0));
+});
+
 import { renderToString } from 'react-dom/server';
 import { WasteIntelligenceDashboard } from '../components/intelligence/WasteIntelligenceDashboard';
 import { analyticsService } from '../services/analyticsService';
@@ -11,6 +19,10 @@ import { storageAdapter } from '../services/storageAdapter';
 import { NgoDemandRequest } from '../types';
 
 describe('Phase 6: Role-Isolated Waste Insights, NGO Supply & Demand, and Analytics Accuracy', () => {
+  afterAll(() => {
+    vi.useRealTimers();
+  });
+
   beforeEach(() => {
     storageAdapter.resetDemoData();
     authService.signOut();
@@ -405,7 +417,7 @@ describe('Phase 6: Role-Isolated Waste Insights, NGO Supply & Demand, and Analyt
     });
     volunteerService.acceptTask(dDisputed.id, { id: vol.id, name: vol.fullName, phone: vol.phone });
     volunteerService.confirmArrivalAtDonor(dDisputed.id, vol.id, vol.fullName);
-    volunteerService.confirmFoodPickup(dDisputed.id, vol.id, vol.fullName, 10);
+    volunteerService.confirmFoodPickup(dDisputed.id, vol.id, vol.fullName, 10, { pickupTempCelsius: 4 });
     volunteerService.reportDiscrepancy(dDisputed.id, vol.id, 'volunteer', vol.fullName, {
       issueType: 'safety_temp_breach',
       details: 'Chiller failure',

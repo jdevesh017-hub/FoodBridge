@@ -172,7 +172,7 @@ describe('Phase 4 Redesigned NGO Portal', () => {
       role: 'volunteer',
     });
     volunteerService.confirmArrivalAtDonor(available.id, vol.id, vol.fullName);
-    volunteerService.confirmFoodPickup(available.id, vol.id, vol.fullName, 27);
+    volunteerService.confirmFoodPickup(available.id, vol.id, vol.fullName, 27, { pickupTempCelsius: 67 });
     volunteerService.confirmArrivalAtNgo(available.id, vol.id, vol.fullName);
 
     const claimsHtml = renderToString(
@@ -226,7 +226,7 @@ describe('Phase 4 Redesigned NGO Portal', () => {
     expect(html).toContain('AT DONOR');
 
     // Move to picked_up -> PICKED UP, then report discrepancy -> disputed -> Confirm Food Received must NOT render
-    volunteerService.confirmFoodPickup(lot.id, vol.id, vol.fullName, 25);
+    volunteerService.confirmFoodPickup(lot.id, vol.id, vol.fullName, 25, { pickupTempCelsius: 67 });
     html = renderToString(
       <NgoDashboard user={demoNgo} initialTab="reservations" onViewSafetyAudit={() => {}} onShowToast={() => {}} onNavigate={() => {}} />
     ).replace(/<!-- -->/g, '');

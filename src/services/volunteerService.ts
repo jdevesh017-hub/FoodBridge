@@ -8,7 +8,7 @@
 import { FoodDonation } from '../types';
 import { deliveryRepository, donationRepository, auditEventRepository } from '../repositories';
 import { LifecycleManager } from './lifecycleManager';
-import { DOCUMENTED_SAFETY_THRESHOLDS } from './fssaiSafetyRules';
+import { DOCUMENTED_SAFETY_THRESHOLDS, isControlledTemperatureStorage } from './fssaiSafetyRules';
 
 // Haversine distance calculator in kilometers
 export function calculateDistanceKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
@@ -151,7 +151,23 @@ export class VolunteerService {
     }
 
     const measuredTemp = options?.pickupTempCelsius;
+    if (
+      isControlledTemperatureStorage(existing.safety.storageCondition) &&
+      (measuredTemp === undefined || Number.isNaN(measuredTemp))
+    ) {
+      return {
+        success: false,
+        error: `Pickup blocked: temperature measurement (°C) is required for ${existing.safety.storageCondition.replace(/_/g, ' ')} food.`,
+      };
+    }
+
     if (measuredTemp !== undefined && !Number.isNaN(measuredTemp)) {
+      if (measuredTemp < -40 || measuredTemp > 120) {
+        return {
+          success: false,
+          error: 'Pickup blocked: temperature reading must be between -40°C and 120°C.',
+        };
+      }
       if (
         existing.safety.storageCondition === 'hot_held' &&
         measuredTemp < DOCUMENTED_SAFETY_THRESHOLDS.minHotHoldingTempC.value
@@ -168,6 +184,15 @@ export class VolunteerService {
         return {
           success: false,
           error: `Pickup blocked: chilled temperature (${measuredTemp}°C) exceeds the ${DOCUMENTED_SAFETY_THRESHOLDS.maxColdHoldingTempC.value}°C limit. Report a failed pickup.`,
+        };
+      }
+      if (
+        existing.safety.storageCondition === 'frozen' &&
+        measuredTemp > DOCUMENTED_SAFETY_THRESHOLDS.maxFrozenTempC.value
+      ) {
+        return {
+          success: false,
+          error: `Pickup blocked: frozen temperature (${measuredTemp}°C) exceeds the ${DOCUMENTED_SAFETY_THRESHOLDS.maxFrozenTempC.value}°C limit. Report a failed pickup.`,
         };
       }
     }

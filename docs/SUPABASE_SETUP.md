@@ -1,93 +1,95 @@
-# FoodBridge Supabase Setup Guide (Manual Developer Steps)
+# FoodBridge Supabase CLI Migration & Verification Guide
 
-Follow these steps when you are ready to provision a live PostgreSQL + Supabase backend for FoodBridge.
+Follow this reproducible Supabase CLI workflow before enabling `VITE_BACKEND_MODE="supabase"`.
 
-> **Security Rule**: Never place your database password or Supabase `service_role` key in `.env.local` under any `VITE_*` variable, and never commit `.env.local` to Git (`.gitignore` already ignores `.env*` while keeping `.env.example`).
-
----
-
-## Step 1 — Create a Supabase Account and Project
-
-1. Sign up or sign in at [https://supabase.com](https://supabase.com).
-2. Click **New project** in your Supabase organization (the free tier is sufficient for development and testing).
-3. Enter a project name (e.g., `foodbridge-dev`), choose a strong database password (save it in a password manager; do **not** put it in frontend files), and select your closest region (e.g., `ap-south-1` Mumbai).
-4. Wait ~1–2 minutes for PostgreSQL provisioning to finish.
+> **Security Rule**: Never place your database password, `SUPABASE_SERVICE_ROLE_KEY`, or `sb_secret_*` keys inside `.env.local` under any `VITE_*` variable, and never commit `.env.local` or secrets to Git.
 
 ---
 
-## Step 2 — Obtain Public Client Configuration
+## 1. Environment Variables
 
-In the Supabase Dashboard for your project:
-
-1. Open **Project Settings -> Data API** (or **API Keys**).
-2. Copy ONLY these two **public** values:
-   - **Project URL** (`https://<project-ref>.supabase.co`) -> maps to `VITE_SUPABASE_URL`
-   - **Publishable key** (`sb_publishable_...`) -> maps to `VITE_SUPABASE_PUBLISHABLE_KEY` (or legacy **anon** JWT key -> `VITE_SUPABASE_ANON_KEY`; both are supported).
-3. Leave the **secret** / **service_role** keys strictly unused in frontend code; only server-side scripts or Edge Functions may ever use them.
-
----
-
-## Step 3 — Configure Environment Variables Securely
-
-In the project root (`c:\Users\jdeve\FoodBridge\FoodBridge`):
-
-1. Copy `.env.example` to `.env.local` (if you already have `.env.local` with `VITE_CARTO_API_KEY`, append the new keys to it).
-2. For **Phase 9A** (keeps frontend in local demo mode while saving your Supabase credentials):
-   ```dotenv
-   VITE_DEMO_MODE="false"
-   VITE_BACKEND_MODE="local_demo"
-   VITE_SUPABASE_URL="https://YOUR-PROJECT-REF.supabase.co"
-   VITE_SUPABASE_PUBLISHABLE_KEY="sb_publishable_YOUR_KEY"
-   # Or, if using a legacy project key:
-   # VITE_SUPABASE_ANON_KEY="YOUR-LEGACY-ANON-JWT"
-   ```
-3. Only switch `VITE_BACKEND_MODE="supabase"` after Phase 9B wires Supabase Auth and async repositories into the UI.
-
----
-
-## Step 4 — Apply Database Migrations
-
-Apply the three SQL migrations strictly in numeric order:
-
-### Option A: Supabase Dashboard SQL Editor (No CLI required)
-1. Open **SQL Editor -> New query** in your Supabase project dashboard.
-2. Paste and run `supabase/migrations/001_schema.sql`.
-3. Paste and run `supabase/migrations/002_rls_policies.sql`.
-4. Paste and run `supabase/migrations/003_transactions_rpc.sql`.
-
-### Option B: Supabase CLI
-```bash
-npx supabase login
-npx supabase link --project-ref YOUR-PROJECT-REF
-npx supabase db push
+In `.env.local` (already excluded via `.gitignore`):
+```dotenv
+VITE_DEMO_MODE="false"
+VITE_BACKEND_MODE="local_demo"
+VITE_SUPABASE_URL="https://YOUR-PROJECT-REF.supabase.co"
+VITE_SUPABASE_PUBLISHABLE_KEY="sb_publishable_YOUR_KEY"
+# Optional legacy fallback key if your project uses legacy JWT anon keys:
+# VITE_SUPABASE_ANON_KEY="YOUR-LEGACY-ANON-JWT"
 ```
-Confirm in **Table Editor** and **Database -> Functions** that all 15 tables, RLS policies, triggers, and RPC functions (`confirm_reservation`, `accept_volunteer_assignment`, `confirm_ngo_receipt`, `get_public_impact_summary`, etc.) are present.
 
 ---
 
-## Step 5 — Verify Database Connectivity & Security
+## 2. Reproducible Supabase CLI Migration Workflow
 
-1. In Supabase **SQL Editor**, verify RLS is active on all core tables:
-   ```sql
-   SELECT tablename, rowsecurity
-   FROM pg_tables
-   WHERE schemaname = 'public'
-   ORDER BY tablename;
-   ```
-   Every FoodBridge table should report `rowsecurity = true`.
-2. Verify anonymous access to private tables is blocked and `get_public_impact_summary` responds via REST:
-   ```bash
-   curl -s -X POST "https://YOUR-PROJECT-REF.supabase.co/rest/v1/rpc/get_public_impact_summary" \
-     -H "apikey: YOUR-PUBLIC-ANON-KEY" \
-     -H "Authorization: Bearer YOUR-PUBLIC-ANON-KEY" \
-     -H "Content-Type: application/json" \
-     -d "{}"
-   ```
-   Expected response (on a fresh empty database): zeroed aggregate JSON with no user IDs, emails, phones, or addresses.
-3. Verify unauthorized anonymous table reads fail (`401`/`403`/empty permission denied):
-   ```bash
-   curl -i "https://YOUR-PROJECT-REF.supabase.co/rest/v1/profiles" \
-     -H "apikey: YOUR-PUBLIC-ANON-KEY"
-   ```
-4. Optional live database integration check (once a test Supabase project is provisioned):
-   Set `SUPABASE_TEST_URL` and `SUPABASE_TEST_ANON_KEY` in your test environment before running `npm test` so live DB integration checks execute against the real database.
+FoodBridge uses timestamped migrations under `supabase/migrations/` and project config in `supabase/config.toml`:
+1. `supabase/migrations/20261214100001_schema.sql`
+2. `supabase/migrations/20261214100002_rls_policies.sql`
+3. `supabase/migrations/20261214100003_transactions_rpc.sql`
+4. `supabase/migrations/20261214100004_grant_role_privileges.sql`
+5. `supabase/migrations/20261214100005_profile_column_update_grants.sql`
+6. `supabase/migrations/20261214100006_fix_rls_policy_recursion.sql`
+
+### Step A — Verify Supabase GitHub Integration (Before CLI or Dashboard Deployment)
+In **Supabase Dashboard -> Project Settings -> Integrations -> GitHub**, confirm whether automatic branch deployment is enabled. If automatic GitHub integration is inactive (recommended during initial setup), run migrations explicitly with Supabase CLI below so migration history stays deterministic.
+
+### Step B — Link & Inspect Remote Schema / Migration History First
+```bash
+npx supabase@latest login
+npx supabase@latest link --project-ref YOUR-PROJECT-REF
+
+# 1. Inspect existing remote migration history (expected empty on a fresh project)
+npx supabase@latest migration list --remote
+
+# 2. Preview any existing remote schema drift before applying changes
+npx supabase@latest db diff --remote
+```
+Never run `supabase db reset --remote` (or `--linked`) against production or shared projects.
+
+### Step C — Preview & Apply Versioned Migrations Safely
+```bash
+# Dry-run the pending migrations against your linked remote database without modifying it
+npx supabase@latest db push --remote --dry-run
+
+# Confirm ONLY these 6 versions are queued:
+#   - 20261214100001_schema.sql
+#   - 20261214100002_rls_policies.sql
+#   - 20261214100003_transactions_rpc.sql
+#   - 20261214100004_grant_role_privileges.sql
+#   - 20261214100005_profile_column_update_grants.sql
+#   - 20261214100006_fix_rls_policy_recursion.sql
+
+# Apply tracked migrations to remote PostgreSQL (records versions in supabase_migrations.schema_migrations)
+npx supabase@latest db push --remote
+
+# Verify all 6 migrations show matching Local & Remote versions
+npx supabase@latest migration list --remote
+```
+
+---
+
+## 3. Isolated Local or Staging Database Testing
+
+`src/__tests__/supabaseIntegrationPhase9b.test.ts` includes a production-safety guard: live database tests refuse to run against any remote URL unless it is `localhost` / `127.0.0.1` OR explicitly declared as an isolated staging project distinct from `VITE_SUPABASE_URL`.
+
+### Option 1: Disposable Local Stack (Requires Docker Desktop)
+```bash
+npx supabase@latest start
+# Copy the local API URL, publishable/anon key, and service_role key printed by `supabase start`:
+$env:SUPABASE_TEST_URL="http://127.0.0.1:54321"
+$env:SUPABASE_TEST_ANON_KEY="<local-anon-key>"
+$env:SUPABASE_TEST_SERVICE_ROLE_KEY="<local-service-role-key>"
+npm test
+npx supabase@latest stop
+```
+
+### Option 2: Isolated Staging Supabase Project (No Docker Required)
+Create a separate staging Supabase project (never your production project), apply all 6 migrations via `supabase link` + `supabase db push --remote`, then run:
+```powershell
+$env:SUPABASE_TEST_URL="https://YOUR-STAGING-REF.supabase.co"
+$env:SUPABASE_TEST_PUBLISHABLE_KEY="sb_publishable_YOUR_STAGING_KEY"
+$env:SUPABASE_TEST_SERVICE_ROLE_KEY="<staging-service-role-key>"
+$env:SUPABASE_TEST_ALLOW_REMOTE="true"
+$env:SUPABASE_TEST_TARGET_ENV="staging"
+npm.cmd test
+```

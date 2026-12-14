@@ -119,6 +119,14 @@ export function convertToCelsius(value: number, unit: TemperatureUnit): number {
   return value;
 }
 
+/**
+ * Controlled-temperature storage modes that strictly require a thermometer reading at pickup
+ * and enforce documented holding thresholds (>=65°C hot, <=5°C refrigerated, <=-18°C frozen).
+ */
+export function isControlledTemperatureStorage(storageCondition: StorageCondition): boolean {
+  return ['hot_held', 'refrigerated', 'frozen'].includes(storageCondition);
+}
+
 export function evaluateFoodSafetyAssessment(params: {
   category: FoodCategory;
   storageCondition: StorageCondition;

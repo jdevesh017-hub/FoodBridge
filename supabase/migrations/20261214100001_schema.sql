@@ -1,6 +1,7 @@
--- FoodBridge Phase 9A: Normalized PostgreSQL / Supabase Schema
--- Preserves exact Phase 1-8 TypeScript domain terminology, 15-state donation lifecycle,
--- FSSAI/Codex safety assessment structure, 4-tier quantity ledger, and immutable receipts.
+-- FoodBridge Phase 9B: Hardened PostgreSQL / Supabase Schema
+-- Migration: 20261214100001_schema.sql
+-- Isolates private contact phone data from discoverable donation rows and preserves exact
+-- 15-state donation lifecycle, 4-tier quantity ledger, and immutable delivery receipts.
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
@@ -10,47 +11,47 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'user_role') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type WHERE typname = 'user_role') THEN
     CREATE TYPE public.user_role AS ENUM ('donor', 'ngo', 'volunteer');
   END IF;
 
-  IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'donor_org_type') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type WHERE typname = 'donor_org_type') THEN
     CREATE TYPE public.donor_org_type AS ENUM (
       'restaurant', 'hotel', 'canteen', 'caterer', 'supermarket', 'bakery'
     );
   END IF;
 
-  IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'food_category') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type WHERE typname = 'food_category') THEN
     CREATE TYPE public.food_category AS ENUM (
       'prepared_meals', 'fresh_produce', 'bakery_grains', 'dairy_chilled', 'packaged_dry'
     );
   END IF;
 
-  IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'storage_condition') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type WHERE typname = 'storage_condition') THEN
     CREATE TYPE public.storage_condition AS ENUM (
       'hot_held', 'refrigerated', 'frozen', 'ambient'
     );
   END IF;
 
-  IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'packaging_condition') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type WHERE typname = 'packaging_condition') THEN
     CREATE TYPE public.packaging_condition AS ENUM (
       'food_grade_sealed', 'covered_clean', 'loose_unsealed', 'damaged_packaging'
     );
   END IF;
 
-  IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'safety_compliance_status') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type WHERE typname = 'safety_compliance_status') THEN
     CREATE TYPE public.safety_compliance_status AS ENUM (
       'compliant', 'caution_urgent', 'incomplete_flagged', 'rejected_unsafe'
     );
   END IF;
 
-  IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'safety_assessment_outcome') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type WHERE typname = 'safety_assessment_outcome') THEN
     CREATE TYPE public.safety_assessment_outcome AS ENUM (
       'SUITABLE_FOR_REVIEW', 'NEEDS_REVIEW', 'REJECTED', 'INCOMPLETE_INFORMATION'
     );
   END IF;
 
-  IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'donation_status') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type WHERE typname = 'donation_status') THEN
     CREATE TYPE public.donation_status AS ENUM (
       'available',
       'locking',
@@ -70,7 +71,7 @@ BEGIN
     );
   END IF;
 
-  IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'discrepancy_issue_type') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type WHERE typname = 'discrepancy_issue_type') THEN
     CREATE TYPE public.discrepancy_issue_type AS ENUM (
       'damaged_food',
       'quantity_mismatch',
@@ -80,17 +81,17 @@ BEGIN
     );
   END IF;
 
-  IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'demand_urgency') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type WHERE typname = 'demand_urgency') THEN
     CREATE TYPE public.demand_urgency AS ENUM ('high', 'medium', 'normal');
   END IF;
 
-  IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'demand_status') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type WHERE typname = 'demand_status') THEN
     CREATE TYPE public.demand_status AS ENUM (
       'active', 'partially_fulfilled', 'fulfilled', 'cancelled', 'expired'
     );
   END IF;
 
-  IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'record_origin') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type WHERE typname = 'record_origin') THEN
     CREATE TYPE public.record_origin AS ENUM ('user_created', 'curated_demo');
   END IF;
 END $$;
@@ -102,9 +103,10 @@ END $$;
 CREATE OR REPLACE FUNCTION public.set_updated_at()
 RETURNS TRIGGER
 LANGUAGE plpgsql
+SET search_path = ''
 AS $$
 BEGIN
-  NEW.updated_at := NOW();
+  NEW.updated_at := pg_catalog.now();
   RETURN NEW;
 END;
 $$;
@@ -113,7 +115,6 @@ $$;
 -- 3. Core Identity, Verification, and Role-Specific Profiles
 -- ---------------------------------------------------------------------------
 
--- User profiles linked 1:1 with Supabase Auth (auth.users.id)
 CREATE TABLE IF NOT EXISTS public.profiles (
   id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
   email TEXT NOT NULL UNIQUE,
@@ -138,9 +139,8 @@ CREATE TRIGGER trg_profiles_updated_at
 CREATE INDEX IF NOT EXISTS idx_profiles_role_verified
   ON public.profiles (role, verified);
 
--- Donor establishments (1:1 or N:1 owner relation; initial model enforces 1:1 per donor user)
 CREATE TABLE IF NOT EXISTS public.donor_organizations (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id UUID PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
   owner_user_id UUID NOT NULL UNIQUE REFERENCES public.profiles(id) ON DELETE CASCADE,
   organization_name TEXT NOT NULL CHECK (char_length(trim(organization_name)) >= 2),
   organization_type public.donor_org_type NOT NULL DEFAULT 'restaurant',
@@ -158,9 +158,8 @@ CREATE TRIGGER trg_donor_orgs_updated_at
   FOR EACH ROW
   EXECUTE FUNCTION public.set_updated_at();
 
--- NGO & community kitchen organizations
 CREATE TABLE IF NOT EXISTS public.ngo_organizations (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id UUID PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
   owner_user_id UUID NOT NULL UNIQUE REFERENCES public.profiles(id) ON DELETE CASCADE,
   organization_name TEXT NOT NULL CHECK (char_length(trim(organization_name)) >= 2),
   ngo_registration_number TEXT NOT NULL UNIQUE CHECK (char_length(trim(ngo_registration_number)) >= 3),
@@ -178,7 +177,6 @@ CREATE TRIGGER trg_ngo_orgs_updated_at
   FOR EACH ROW
   EXECUTE FUNCTION public.set_updated_at();
 
--- Volunteer courier operational profiles
 CREATE TABLE IF NOT EXISTS public.volunteer_profiles (
   user_id UUID PRIMARY KEY REFERENCES public.profiles(id) ON DELETE CASCADE,
   service_radius_km DOUBLE PRECISION NOT NULL DEFAULT 10 CHECK (service_radius_km > 0 AND service_radius_km <= 200),
@@ -193,11 +191,13 @@ CREATE TRIGGER trg_volunteer_profiles_updated_at
   EXECUTE FUNCTION public.set_updated_at();
 
 -- ---------------------------------------------------------------------------
--- 4. Food Donations & Normalized Safety Assessments
+-- 4. Food Donations, Private Contacts & Normalized Safety Assessments
 -- ---------------------------------------------------------------------------
 
+-- Note: Private donor contact phone numbers are deliberately stored separately in
+-- public.donation_private_contacts so discovery queries on public.donations never expose phone PII.
 CREATE TABLE IF NOT EXISTS public.donations (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id UUID PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
   origin public.record_origin NOT NULL DEFAULT 'user_created',
   donor_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE RESTRICT,
   donor_org_id UUID REFERENCES public.donor_organizations(id) ON DELETE SET NULL,
@@ -206,7 +206,6 @@ CREATE TABLE IF NOT EXISTS public.donations (
   donor_address TEXT NOT NULL,
   donor_lat DOUBLE PRECISION NOT NULL CHECK (donor_lat BETWEEN -90 AND 90),
   donor_lng DOUBLE PRECISION NOT NULL CHECK (donor_lng BETWEEN -180 AND 180),
-  donor_contact_phone TEXT NOT NULL,
 
   food_name TEXT NOT NULL CHECK (char_length(trim(food_name)) >= 2),
   food_category public.food_category NOT NULL,
@@ -247,9 +246,21 @@ CREATE INDEX IF NOT EXISTS idx_donations_donor_created
 CREATE INDEX IF NOT EXISTS idx_donations_category_status
   ON public.donations (food_category, status);
 
--- Structured food safety assessment per donation (current + immutable revision log via safety_assessment_history)
+-- Strictly scoped private contact info readable only by donor, active reserving NGO, or active assigned volunteer
+CREATE TABLE IF NOT EXISTS public.donation_private_contacts (
+  donation_id UUID PRIMARY KEY REFERENCES public.donations(id) ON DELETE CASCADE,
+  donor_contact_phone TEXT NOT NULL CHECK (char_length(trim(donor_contact_phone)) >= 6),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TRIGGER trg_donation_private_contacts_updated_at
+  BEFORE UPDATE ON public.donation_private_contacts
+  FOR EACH ROW
+  EXECUTE FUNCTION public.set_updated_at();
+
 CREATE TABLE IF NOT EXISTS public.food_safety_assessments (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id UUID PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
   donation_id UUID NOT NULL UNIQUE REFERENCES public.donations(id) ON DELETE CASCADE,
   storage_condition public.storage_condition NOT NULL,
   temperature_celsius NUMERIC(5, 2) CHECK (temperature_celsius IS NULL OR (temperature_celsius BETWEEN -40 AND 120)),
@@ -281,7 +292,7 @@ CREATE INDEX IF NOT EXISTS idx_safety_outcome_deadline
   ON public.food_safety_assessments (assessment_outcome, safe_consume_until);
 
 CREATE TABLE IF NOT EXISTS public.food_safety_history (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id UUID PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
   donation_id UUID NOT NULL REFERENCES public.donations(id) ON DELETE CASCADE,
   previous_outcome public.safety_assessment_outcome,
   new_outcome public.safety_assessment_outcome NOT NULL,
@@ -299,7 +310,6 @@ CREATE INDEX IF NOT EXISTS idx_safety_history_donation
 -- 5. Temporary Reservation Holds & Confirmed NGO Reservations
 -- ---------------------------------------------------------------------------
 
--- At most one active temporary lease hold per donation (prevents concurrent double-booking)
 CREATE TABLE IF NOT EXISTS public.reservation_holds (
   donation_id UUID PRIMARY KEY REFERENCES public.donations(id) ON DELETE CASCADE,
   ngo_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
@@ -311,9 +321,8 @@ CREATE TABLE IF NOT EXISTS public.reservation_holds (
 CREATE INDEX IF NOT EXISTS idx_reservation_holds_expires
   ON public.reservation_holds (lock_expires_at);
 
--- Confirmed NGO claim record (at most one active claim per donation via partial unique index)
 CREATE TABLE IF NOT EXISTS public.reservations (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id UUID PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
   donation_id UUID NOT NULL REFERENCES public.donations(id) ON DELETE CASCADE,
   ngo_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE RESTRICT,
   ngo_org_id UUID REFERENCES public.ngo_organizations(id) ON DELETE SET NULL,
@@ -333,7 +342,6 @@ CREATE TRIGGER trg_reservations_updated_at
   FOR EACH ROW
   EXECUTE FUNCTION public.set_updated_at();
 
--- Enforces that only ONE active reservation can exist for a donation at any time
 CREATE UNIQUE INDEX IF NOT EXISTS uq_active_reservation_per_donation
   ON public.reservations (donation_id)
   WHERE status = 'active';
@@ -345,9 +353,8 @@ CREATE INDEX IF NOT EXISTS idx_reservations_ngo_status
 -- 6. Volunteer Courier Assignments & Delivery Lifecycle Events
 -- ---------------------------------------------------------------------------
 
--- Volunteer task assignments (one active assignment per donation enforced via partial unique index)
 CREATE TABLE IF NOT EXISTS public.volunteer_assignments (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id UUID PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
   donation_id UUID NOT NULL REFERENCES public.donations(id) ON DELETE CASCADE,
   volunteer_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE RESTRICT,
   volunteer_name_snapshot TEXT NOT NULL,
@@ -371,7 +378,6 @@ CREATE TRIGGER trg_volunteer_assignments_updated_at
   FOR EACH ROW
   EXECUTE FUNCTION public.set_updated_at();
 
--- Only ONE active volunteer assignment may exist for a donation at a time
 CREATE UNIQUE INDEX IF NOT EXISTS uq_active_assignment_per_donation
   ON public.volunteer_assignments (donation_id)
   WHERE status = 'active';
@@ -379,9 +385,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_active_assignment_per_donation
 CREATE INDEX IF NOT EXISTS idx_volunteer_assignments_courier
   ON public.volunteer_assignments (volunteer_id, status, accepted_at DESC);
 
--- Immutable per-donation lifecycle timeline events
 CREATE TABLE IF NOT EXISTS public.delivery_lifecycle_events (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id UUID PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
   donation_id UUID NOT NULL REFERENCES public.donations(id) ON DELETE CASCADE,
   status public.donation_status NOT NULL,
   actor_user_id UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
@@ -397,9 +402,8 @@ CREATE INDEX IF NOT EXISTS idx_lifecycle_events_donation
 -- 7. Discrepancy / Issue Reports & Verified Delivery Receipts
 -- ---------------------------------------------------------------------------
 
--- Discrepancy reports block receipt confirmation and prevent double/overwritten reports per donation
 CREATE TABLE IF NOT EXISTS public.discrepancy_reports (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id UUID PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
   donation_id UUID NOT NULL UNIQUE REFERENCES public.donations(id) ON DELETE CASCADE,
   reported_by_user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE RESTRICT,
   reported_by_role public.user_role NOT NULL,
@@ -412,10 +416,9 @@ CREATE TABLE IF NOT EXISTS public.discrepancy_reports (
   resolved_at TIMESTAMPTZ
 );
 
--- Delivery receipt: strictly ONE per completed NGO-confirmed donation
 CREATE TABLE IF NOT EXISTS public.delivery_receipts (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  receipt_code TEXT NOT NULL UNIQUE, -- Human-readable collision-resistant reference (e.g. FB-2026-XXXXXX)
+  id UUID PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
+  receipt_code TEXT NOT NULL UNIQUE,
   donation_id UUID NOT NULL UNIQUE REFERENCES public.donations(id) ON DELETE RESTRICT,
   reservation_id UUID REFERENCES public.reservations(id) ON DELETE SET NULL,
   assignment_id UUID REFERENCES public.volunteer_assignments(id) ON DELETE SET NULL,
@@ -455,7 +458,7 @@ CREATE INDEX IF NOT EXISTS idx_receipts_volunteer_date
 -- ---------------------------------------------------------------------------
 
 CREATE TABLE IF NOT EXISTS public.ngo_demand_requests (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id UUID PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
   origin public.record_origin NOT NULL DEFAULT 'user_created',
   ngo_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
   ngo_name_snapshot TEXT NOT NULL,
@@ -480,7 +483,7 @@ CREATE INDEX IF NOT EXISTS idx_demands_ngo_status
   ON public.ngo_demand_requests (ngo_id, status, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS public.audit_logs (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  id UUID PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
   entity_id TEXT NOT NULL,
   entity_type TEXT NOT NULL CHECK (entity_type IN ('donation', 'reservation', 'task', 'demand', 'user')),
   actor_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,

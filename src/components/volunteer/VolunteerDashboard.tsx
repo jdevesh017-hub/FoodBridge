@@ -120,7 +120,7 @@ function buildDirectionsUrl(lat?: number, lng?: number, address?: string): strin
 function requiresPickupTemperatureCheck(donation: FoodDonation): boolean {
   return (
     ['prepared_meals', 'dairy_chilled'].includes(donation.foodCategory) ||
-    ['hot_held', 'refrigerated'].includes(donation.safety.storageCondition)
+    ['hot_held', 'refrigerated', 'frozen'].includes(donation.safety.storageCondition)
   );
 }
 

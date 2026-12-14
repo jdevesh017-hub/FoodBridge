@@ -255,7 +255,7 @@ describe('Phase 5 Redesigned Volunteer Portal', () => {
     expect(atDonorHtml).toContain('Cancel Delivery');
 
     // Stage 3: picked_up
-    expect(volunteerService.confirmFoodPickup(target.id, regVol.id, regVol.fullName, 20).success).toBe(true);
+    expect(volunteerService.confirmFoodPickup(target.id, regVol.id, regVol.fullName, 20, { pickupTempCelsius: 67 }).success).toBe(true);
     const pickedUpHtml = renderToString(
       <VolunteerDashboard
         user={regVol}
@@ -331,7 +331,7 @@ describe('Phase 5 Redesigned Volunteer Portal', () => {
     });
     volunteerService.acceptTask(d2.id, { id: regVol.id, name: regVol.fullName, phone: regVol.phone });
     volunteerService.confirmArrivalAtDonor(d2.id, regVol.id, regVol.fullName);
-    volunteerService.confirmFoodPickup(d2.id, regVol.id, regVol.fullName, 14);
+    volunteerService.confirmFoodPickup(d2.id, regVol.id, regVol.fullName, 14, { pickupTempCelsius: 67 });
     volunteerService.confirmArrivalAtNgo(d2.id, regVol.id, regVol.fullName);
     volunteerService.confirmNgoReceipt(d2.id, ngo.id, ngo.organizationName || ngo.fullName, {
       receivedKg: 14,
