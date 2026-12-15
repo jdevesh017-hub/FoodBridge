@@ -105,6 +105,7 @@ export class LocalDemoBackendProvider implements IBackendProvider {
 
   public readonly donations: IAsyncDonationRepository = {
     findAll: async () => donationRepository.findAll(),
+    findByDonorId: async (donorId) => donationService.getDonationsByDonor(donorId),
     findById: async (id) => donationRepository.findById(id),
     createAtomic: async (_input, legacyFallback) => {
       if (!legacyFallback) {
@@ -112,6 +113,12 @@ export class LocalDemoBackendProvider implements IBackendProvider {
       }
       const created = donationRepository.create(legacyFallback);
       return { success: true, donationId: created.id };
+    },
+    updateAtomic: async (donationId, input) => {
+      const existing = donationRepository.findById(donationId);
+      if (!existing) return { success: false, error: 'Donation not found.' };
+      const res = donationService.updateDonation(donationId, existing.donorId, input, 'donor');
+      return { success: res.success, donationId: res.donation?.id, error: res.error };
     },
     cancelByDonor: async (donationId, reason) => {
       const existing = donationRepository.findById(donationId);

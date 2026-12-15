@@ -50,6 +50,9 @@ export function formatReceiptReference(receiptId: string, fallbackDonationId?: s
     return fallbackDonationId ? `FB-DEMO-${stableShortHash(fallbackDonationId)}` : 'FB-RECEIPT';
   }
   const cleaned = receiptId.replace(/^rcpt_/i, '');
+  if (/^FB-/i.test(cleaned)) {
+    return cleaned.replace(/_/g, '-').toUpperCase();
+  }
   const parts = cleaned.split('_').filter(Boolean);
   if (parts.length >= 2 && /^\d{6,}$/.test(parts[0])) {
     const tailDigits = parts[0].slice(-4);

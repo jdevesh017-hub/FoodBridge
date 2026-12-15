@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, AlertCircle, AlertTriangle, ShieldCheck, Clock, MapPin } from 'lucide-react';
 import {
   DietaryTag,
@@ -11,6 +11,8 @@ import {
 } from '../../types';
 import { donationService } from '../../services/donationService';
 import { evaluateFoodSafetyAssessment } from '../../services/fssaiSafetyRules';
+import { resolveBackendMode } from '../../backend/config';
+import { getBackendProviderAsync } from '../../backend/runtimeLoader';
 import { AccessibleModal } from '../common/AccessibleModal';
 
 export interface DonorDonationFormProps {
@@ -57,11 +59,11 @@ const CATEGORY_GUIDANCE: Record<FoodCategory, { title: string; text: string }> =
   },
   bakery_grains: {
     title: 'Bakery and grains guidelines',
-    text: 'Store uncut bakery items in clean, dry containers at 25°C (77°F) or below, or freeze. Temperature reading is optional.',
+    text: 'Store uncut bakery items in clean, dry containers at 25°C (77°F) or below, or freeze. Temperature reading is required when refrigerated or frozen.',
   },
   fresh_produce: {
     title: 'Fresh produce guidelines',
-    text: 'Donate whole, uncut fruits and vegetables stored in a cool, ventilated space or refrigerator. Temperature reading is optional.',
+    text: 'Donate whole, uncut fruits and vegetables stored in a cool, ventilated space or refrigerator. Temperature reading is required when refrigerated.',
   },
   packaged_dry: {
     title: 'Packaged dry food guidelines',
@@ -124,6 +126,13 @@ function toLocalDateInputValue(isoString: string | undefined): string {
   if (isNaN(d.getTime())) return '';
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function generateClientRequestId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `req_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
 function getInitialFormSnapshot(editingDonation?: FoodDonation | null) {
@@ -216,9 +225,17 @@ export const DonorDonationForm: React.FC<DonorDonationFormProps> = ({
   const [pickupByLocal, setPickupByLocal] = useState(initialSnapshot.pickupByLocal);
   const [specialNotes, setSpecialNotes] = useState(initialSnapshot.specialNotes);
 
-  // Validation & Unsaved guard UI
+  // Validation, submission state & duplicate-submit idempotency
+  const isSupabaseMode = resolveBackendMode() === 'supabase';
   const [errors, setErrors] = useState<FieldErrors>({});
   const [showDiscardModal, setShowDiscardModal] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const clientRequestIdRef = useRef<string>(generateClientRequestId());
+
+  // Reset idempotency token when switching form snapshot
+  useEffect(() => {
+    clientRequestIdRef.current = generateClientRequestId();
+  }, [initialSnapshot]);
 
   // Sync state if switched between Create and Edit or between different Edit records
   useEffect(() => {
@@ -307,7 +324,8 @@ export const DonorDonationForm: React.FC<DonorDonationFormProps> = ({
   const requiresTemperature =
     ['prepared_meals', 'dairy_chilled'].includes(foodCategory) ||
     storageCondition === 'hot_held' ||
-    storageCondition === 'refrigerated';
+    storageCondition === 'refrigerated' ||
+    storageCondition === 'frozen';
 
   const storageOptions = STORAGE_OPTIONS_BY_CATEGORY[foodCategory];
 
@@ -401,13 +419,23 @@ export const DonorDonationForm: React.FC<DonorDonationFormProps> = ({
     onCancel();
   };
 
-  const validateAndSubmit = (e: React.FormEvent) => {
+  const validateAndSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     const nextErrors: FieldErrors = {};
     const now = new Date();
 
-    if (!foodName.trim()) {
-      nextErrors.foodName = 'Enter a food name so NGOs know what is being donated.';
+    if (isSupabaseMode && !user.verified) {
+      setErrors({
+        service:
+          'Account verification pending: Administrator verification is required before posting or editing food donations.',
+      });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    if (!foodName.trim() || foodName.trim().length < 2) {
+      nextErrors.foodName = 'Enter a food name (at least 2 characters) so NGOs know what is being donated.';
     }
 
     const qtyNum = Number(quantityKg);
@@ -510,6 +538,124 @@ export const DonorDonationForm: React.FC<DonorDonationFormProps> = ({
       measurementType === 'measured' && editingDonation
         ? editingDonation.quantity.donorEstimatedKg
         : qtyNum;
+
+    if (isSupabaseMode) {
+      setIsSubmitting(true);
+      setErrors({});
+      try {
+        const provider = await getBackendProviderAsync();
+
+        if (editingDonation) {
+          if (!provider.donations.updateAtomic) {
+            throw new Error('Donation editing RPC is not configured on backend provider.');
+          }
+          const updateRes = await provider.donations.updateAtomic(editingDonation.id, {
+            foodName: foodName.trim(),
+            foodCategory,
+            description: description.trim(),
+            dietaryTags,
+            donorEstimatedKg: donorEstimatedKgVal,
+            measuredKg: measuredKgVal,
+            storageCondition: selectedStorage,
+            temperatureCelsius: tempNumber,
+            temperatureUnit,
+            preparationTimestamp: prepIso,
+            isAllergenLabelled,
+            isCleanPackaged: cleanPackagedFlag,
+            packagingCondition: selectedPackaging,
+            pickupWindowStart: pickupStartIso,
+            pickupWindowEnd: pickupEndIso,
+            bestBeforeTimestamp: bestBeforeIso,
+            specialHandlingNotes: specialNotes.trim() || undefined,
+          });
+
+          if (!updateRes.success) {
+            const errMsg =
+              updateRes.error || 'Could not update donation. Review the food safety details.';
+            const fieldUpdates: FieldErrors = { service: errMsg };
+            if (errMsg.toLowerCase().includes('pickup') || errMsg.toLowerCase().includes('window')) {
+              fieldUpdates.pickupBy = errMsg;
+            }
+            if (errMsg.toLowerCase().includes('temperature')) {
+              fieldUpdates.temperature = errMsg;
+            }
+            setErrors(fieldUpdates);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+            return;
+          }
+
+          const updatedDonation =
+            (await provider.donations.findById(editingDonation.id)) || editingDonation;
+          onDirtyChange?.(false);
+          onShowToast(`Listing updated: "${updatedDonation.foodName}".`, 'success');
+          onSuccess(updatedDonation, true);
+          return;
+        }
+
+        const createRes = await provider.donations.createAtomic({
+          foodName: foodName.trim(),
+          foodCategory,
+          description: description.trim(),
+          dietaryTags,
+          donorEstimatedKg: donorEstimatedKgVal,
+          measuredKg: measuredKgVal,
+          storageCondition: selectedStorage,
+          temperatureCelsius: tempNumber,
+          temperatureUnit,
+          preparationTimestamp: prepIso,
+          isAllergenLabelled,
+          isCleanPackaged: cleanPackagedFlag,
+          packagingCondition: selectedPackaging,
+          pickupWindowStart: pickupStartIso,
+          pickupWindowEnd: pickupEndIso,
+          bestBeforeTimestamp: bestBeforeIso,
+          specialHandlingNotes: specialNotes.trim() || undefined,
+          photoUrl: '/images/hero_food_redistribution_1794331332502.webp',
+          clientRequestId: clientRequestIdRef.current,
+        });
+
+        if (!createRes.success || !createRes.donationId) {
+          const errMsg =
+            createRes.error || 'Could not post donation. Review the food safety checks.';
+          const fieldUpdates: FieldErrors = { service: errMsg };
+          if (errMsg.toLowerCase().includes('pickup') || errMsg.toLowerCase().includes('window')) {
+            fieldUpdates.pickupBy = errMsg;
+          }
+          if (errMsg.toLowerCase().includes('temperature')) {
+            fieldUpdates.temperature = errMsg;
+          }
+          setErrors(fieldUpdates);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          return;
+        }
+
+        const createdDonation = await provider.donations.findById(createRes.donationId);
+        if (!createdDonation) {
+          throw new Error('Donation was saved, but its full record could not be loaded.');
+        }
+
+        clientRequestIdRef.current = generateClientRequestId();
+        onDirtyChange?.(false);
+        onShowToast(
+          `Donation posted: "${createdDonation.foodName}". Nearby NGOs can now reserve it.`,
+          'success'
+        );
+        onSuccess(createdDonation, false);
+      } catch (err) {
+        // Keep exact form entries and idempotency key intact so user can safely retry
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Unable to reach FoodBridge servers. Your entered details have been preserved.';
+        setErrors({
+          service: `${msg} Your form entries have been kept safely—please check your connection and try again.`,
+        });
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
+    }
 
     if (editingDonation) {
       const result = donationService.updateDonation(
@@ -729,9 +875,9 @@ export const DonorDonationForm: React.FC<DonorDonationFormProps> = ({
               <input
                 id="donor-quantity-kg"
                 type="number"
-                min="0.5"
+                min="0.01"
                 max="1000"
-                step="0.5"
+                step="0.01"
                 placeholder="e.g. 20"
                 value={quantityKg}
                 onChange={(e) => {
@@ -1124,16 +1270,24 @@ export const DonorDonationForm: React.FC<DonorDonationFormProps> = ({
         <div className="pt-6 border-t border-[#E2DFD2] flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-3">
           <button
             type="button"
+            disabled={isSubmitting}
             onClick={handleCancelClick}
-            className="min-h-[44px] px-5 py-2.5 text-sm font-semibold text-[#50544C] hover:text-[#183D2B] bg-white border border-[#E2DFD2] hover:bg-[#F7F6F0] rounded-lg cursor-pointer transition-colors"
+            className="min-h-[44px] px-5 py-2.5 text-sm font-semibold text-[#50544C] hover:text-[#183D2B] bg-white border border-[#E2DFD2] hover:bg-[#F7F6F0] rounded-lg cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
             Cancel
           </button>
           <button
             type="submit"
-            className="min-h-[44px] px-6 py-2.5 text-sm font-semibold text-[#F7F6F0] bg-[#183D2B] hover:bg-[#254F38] rounded-lg cursor-pointer transition-colors"
+            disabled={isSubmitting}
+            className="min-h-[44px] px-6 py-2.5 text-sm font-semibold text-[#F7F6F0] bg-[#183D2B] hover:bg-[#254F38] rounded-lg cursor-pointer transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
           >
-            {isEditMode ? 'Save Changes' : 'Post Donation'}
+            {isSubmitting
+              ? isEditMode
+                ? 'Saving Changes...'
+                : 'Posting Donation...'
+              : isEditMode
+              ? 'Save Changes'
+              : 'Post Donation'}
           </button>
         </div>
       </form>

@@ -206,6 +206,7 @@ export default function App() {
   const [auditingDonation, setAuditingDonation] = useState<FoodDonation | null>(null);
   const [registerInitialRole, setRegisterInitialRole] = useState<RegistrableRole | null>(null);
   const [hasUnsavedDonationChanges, setHasUnsavedDonationChanges] = useState(false);
+  const [supabaseDonorActiveCount, setSupabaseDonorActiveCount] = useState(0);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const showToast = useCallback(
@@ -283,6 +284,7 @@ export default function App() {
       }
 
       setOnboardingUser(null);
+      setSupabaseDonorActiveCount(0);
       setSession({ role: 'public', profile: null, isDemoMode: false });
 
       if (eventHint === 'PASSWORD_RECOVERY') {
@@ -339,6 +341,7 @@ export default function App() {
                 setOnboardingUser(null);
                 setAuditingDonation(null);
                 setHasUnsavedDonationChanges(false);
+                setSupabaseDonorActiveCount(0);
                 setCurrentView((prev) => {
                   if (isProtectedRoleView(prev) || prev === 'reset_password') {
                     syncHashForView('landing', true);
@@ -426,9 +429,9 @@ export default function App() {
   };
 
   const handleNavigate = (view: string) => {
-    if (view === 'donor_create' && isSupabaseMode) {
+    if (view === 'donor_create' && isSupabaseMode && !session.profile?.verified) {
       showToast(
-        'Donation posting is disabled in Phase 9C until live operational tables are connected.',
+        'Account verification pending: Administrator verification is required before posting donations.',
         'info'
       );
       return;
@@ -679,8 +682,11 @@ export default function App() {
     (isVolunteerView(currentView) ||
       ['safety', 'impact', 'account_status'].includes(currentView));
 
-  const donorActiveCount =
-    !isSupabaseMode && isDonorWorkspace && session.profile?.id
+  const donorActiveCount = isSupabaseMode
+    ? isDonorWorkspace
+      ? supabaseDonorActiveCount
+      : 0
+    : isDonorWorkspace && session.profile?.id
       ? donationService
           .getDonationsByDonor(session.profile.id)
           .filter((d) =>
@@ -761,6 +767,7 @@ export default function App() {
   const renderSupabaseStatusBanner = () => {
     if (!isSupabaseMode || !session.profile || currentView === 'account_status') return null;
     const isVerified = session.profile.verified;
+    if (isVerified && isDonorView(currentView)) return null;
 
     return (
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-5">
@@ -888,6 +895,7 @@ export default function App() {
               onShowToast={showToast}
               onNavigate={handleNavigate}
               onFormDirtyChange={setHasUnsavedDonationChanges}
+              onActiveCountChange={isSupabaseMode ? setSupabaseDonorActiveCount : undefined}
             />
           </>
         )}

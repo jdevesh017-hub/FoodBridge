@@ -11,6 +11,7 @@ import { BackendOperationError, SupabasePublicConfig } from '../config';
 import {
   AuthChangeEventType,
   AuthRegistrationInput,
+  CreateDonationInput,
   IAsyncAuditEventRepository,
   IAsyncAuthGateway,
   IAsyncDeliveryRepository,
@@ -21,14 +22,20 @@ import {
   IAsyncUserRepository,
   IBackendProvider,
   ResolvedAuthSession,
+  UpdateDonationInput,
 } from '../types';
 import { createFoodBridgeSupabaseClient } from './supabaseClient';
+import { mapSupabaseDonationRow } from './donationMapper';
 
 interface RpcOutcome {
   success?: boolean;
   error?: string;
   donation_id?: string;
+  idempotent_replay?: boolean;
 }
+
+const DONATION_EMBEDDED_SELECT =
+  '*,food_safety_assessments(*),food_safety_history(*),donation_private_contacts(*),reservations(*),volunteer_assignments(*),delivery_lifecycle_events(*),discrepancy_reports(*),delivery_receipts(*)';
 
 function throwIfSupabaseError(
   error: { message: string; code?: string; status?: number; details?: string; hint?: string } | null,
@@ -476,27 +483,33 @@ export class SupabaseBackendProvider implements IBackendProvider {
     findAll: async () => {
       const { data, error } = await this.client
         .from('donations')
-        .select(
-          '*,food_safety_assessments(*),reservations(*),volunteer_assignments(*),discrepancy_reports(*),delivery_receipts(*)'
-        )
+        .select(DONATION_EMBEDDED_SELECT)
         .order('created_at', { ascending: false });
       throwIfSupabaseError(error, 'Failed to query donations');
-      return (data || []) as unknown as FoodDonation[];
+      return (data || []).map((row) => mapSupabaseDonationRow(row as Record<string, unknown>));
+    },
+
+    findByDonorId: async (donorId: string) => {
+      const { data, error } = await this.client
+        .from('donations')
+        .select(DONATION_EMBEDDED_SELECT)
+        .eq('donor_id', donorId)
+        .order('created_at', { ascending: false });
+      throwIfSupabaseError(error, 'Failed to load donor listings');
+      return (data || []).map((row) => mapSupabaseDonationRow(row as Record<string, unknown>));
     },
 
     findById: async (id) => {
       const { data, error } = await this.client
         .from('donations')
-        .select(
-          '*,food_safety_assessments(*),reservations(*),volunteer_assignments(*),discrepancy_reports(*),delivery_receipts(*)'
-        )
+        .select(DONATION_EMBEDDED_SELECT)
         .eq('id', id)
         .maybeSingle();
       throwIfSupabaseError(error, 'Failed to query donation');
-      return (data as unknown as FoodDonation) || null;
+      return data ? mapSupabaseDonationRow(data as Record<string, unknown>) : null;
     },
 
-    createAtomic: async (input) => {
+    createAtomic: async (input: CreateDonationInput) => {
       const { data, error } = await this.client.rpc('create_donation_with_safety', {
         p_food_name: input.foodName,
         p_food_category: input.foodCategory,
@@ -517,8 +530,41 @@ export class SupabaseBackendProvider implements IBackendProvider {
         p_best_before_timestamp: input.bestBeforeTimestamp ?? null,
         p_special_handling_notes: input.specialHandlingNotes ?? null,
         p_photo_url: input.photoUrl ?? null,
+        p_client_request_id: input.clientRequestId ?? null,
       });
       throwIfSupabaseError(error, 'Failed to create donation atomically');
+      const res = (data || {}) as RpcOutcome;
+      return {
+        success: Boolean(res.success),
+        donationId: res.donation_id,
+        idempotentReplay: Boolean(res.idempotent_replay),
+        error: res.error,
+      };
+    },
+
+    updateAtomic: async (donationId: string, input: UpdateDonationInput) => {
+      const { data, error } = await this.client.rpc('update_donation_with_safety', {
+        p_donation_id: donationId,
+        p_food_name: input.foodName,
+        p_food_category: input.foodCategory,
+        p_description: input.description,
+        p_dietary_tags: input.dietaryTags,
+        p_donor_estimated_kg: input.donorEstimatedKg,
+        p_measured_kg: input.measuredKg ?? null,
+        p_storage_condition: input.storageCondition,
+        p_temperature_celsius: input.temperatureCelsius ?? null,
+        p_temperature_unit: input.temperatureUnit || 'celsius',
+        p_preparation_timestamp: input.preparationTimestamp,
+        p_is_allergen_labelled: input.isAllergenLabelled,
+        p_is_clean_packaged: input.isCleanPackaged,
+        p_packaging_condition: input.packagingCondition,
+        p_pickup_window_start: input.pickupWindowStart,
+        p_pickup_window_end: input.pickupWindowEnd,
+        p_food_handling_notes: input.foodHandlingNotes ?? null,
+        p_best_before_timestamp: input.bestBeforeTimestamp ?? null,
+        p_special_handling_notes: input.specialHandlingNotes ?? null,
+      });
+      throwIfSupabaseError(error, 'Failed to update donation');
       const res = (data || {}) as RpcOutcome;
       return { success: Boolean(res.success), donationId: res.donation_id, error: res.error };
     },

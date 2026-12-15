@@ -275,14 +275,19 @@ export function evaluateFoodSafetyAssessment(params: {
       guidance.push('Transport frozen lots with cold packs without defrosting.');
       citation = DOCUMENTED_SAFETY_THRESHOLDS.maxFrozenTempC.sourceDoc;
 
-      if (tempCelsius !== undefined && tempCelsius > DOCUMENTED_SAFETY_THRESHOLDS.maxFrozenTempC.value) {
-        warnings.push(`Frozen lot temperature (${tempCelsius}°C) is above standard -18°C. Inspect for thawing.`);
-        if (outcome === 'SUITABLE_FOR_REVIEW') {
-          outcome = 'NEEDS_REVIEW';
-          complianceStatus = 'caution_urgent';
+      if (tempCelsius === undefined || isNaN(tempCelsius)) {
+        missingInfo.push('Frozen storage temperature not logged.');
+        warnings.push('Frozen storage temperature missing: Verify core temperature <= -18°C upon pickup.');
+        if (outcome !== 'REJECTED') {
+          outcome = 'INCOMPLETE_INFORMATION';
+          complianceStatus = 'incomplete_flagged';
         }
+      } else if (tempCelsius > DOCUMENTED_SAFETY_THRESHOLDS.maxFrozenTempC.value) {
+        reasons.push(`Temperature breach: Frozen storage temperature (${tempCelsius}°C) exceeds -18°C limit.`);
+        outcome = 'REJECTED';
+        complianceStatus = 'rejected_unsafe';
       } else {
-        reasons.push('Deep frozen storage recorded.');
+        reasons.push(`Deep frozen storage compliant: ${tempCelsius}°C (<= -18°C).`);
       }
       break;
 

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { donationService } from '../../services/donationService';
 import { resolveBackendMode } from '../../backend/config';
+import { getBackendProviderAsync } from '../../backend/runtimeLoader';
 import { FoodDonation, UserProfile } from '../../types';
 import { StatusBadge } from '../common/StatusBadge';
 import { AccessibleModal } from '../common/AccessibleModal';
@@ -31,6 +32,7 @@ interface DonorDashboardProps {
   onShowToast: (msg: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
   onNavigate: (view: string) => void;
   onFormDirtyChange?: (dirty: boolean) => void;
+  onActiveCountChange?: (count: number) => void;
   initialTab?: 'overview' | 'donations' | 'create' | 'history';
 }
 
@@ -88,16 +90,30 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
   onShowToast,
   onNavigate,
   onFormDirtyChange,
+  onActiveCountChange,
   initialTab = 'overview',
 }) => {
   const [activeTab, setActiveTab] = useState<'overview' | 'donations' | 'create' | 'history'>(initialTab);
   const [editingDonation, setEditingDonation] = useState<FoodDonation | null>(null);
   const [cancellingDonation, setCancellingDonation] = useState<FoodDonation | null>(null);
   const [cancelReasonInput, setCancelReasonInput] = useState('Surplus lot no longer available');
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const [isCancelling, setIsCancelling] = useState(false);
   const [receiptDonation, setReceiptDonation] = useState<FoodDonation | null>(null);
   const [inspectDonation, setInspectDonation] = useState<FoodDonation | null>(null);
   const [openMenu, setOpenMenu] = useState<OverflowMenuState | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+
+  // Supabase async donor state (strictly isolated per donorId)
+  const [remoteDonations, setRemoteDonations] = useState<FoodDonation[]>([]);
+  const [loadingDonations, setLoadingDonations] = useState<boolean>(
+    () => resolveBackendMode() === 'supabase'
+  );
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const loadSeqRef = useRef(0);
+  const prevDonorIdRef = useRef<string | null>(null);
+  const prevInitialTabRef = useRef(initialTab);
 
   // Sub-filters for active and history lists
   const [activeSubFilter, setActiveSubFilter] = useState<'all' | 'available' | 'reserved' | 'in_transit'>('all');
@@ -105,16 +121,90 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
 
   const isSupabaseMode = resolveBackendMode() === 'supabase';
   const donorId = user?.role === 'donor' && user?.id ? user.id : '';
+  const canOperateSupabase = !isSupabaseMode || Boolean(user?.verified);
   const donorName = user?.organizationName || user?.fullName || '';
   const donorAddress = user?.address || '';
 
-  const myDonations = !isSupabaseMode && donorId ? donationService.getDonationsByDonor(donorId) : [];
+  // Clear cached donor state immediately on user switch/signout and ignore stale async responses
+  useEffect(() => {
+    if (!isSupabaseMode) return;
+
+    const isDonorSwitch = prevDonorIdRef.current !== donorId;
+    prevDonorIdRef.current = donorId;
+
+    if (isDonorSwitch) {
+      setRemoteDonations([]);
+      setLoadError(null);
+      setInspectDonation(null);
+      setEditingDonation(null);
+      setCancellingDonation(null);
+      setReceiptDonation(null);
+    }
+
+    if (!donorId) {
+      setLoadingDonations(false);
+      onActiveCountChange?.(0);
+      return;
+    }
+
+    const requestSeq = ++loadSeqRef.current;
+    if (isDonorSwitch) {
+      setLoadingDonations(true);
+    }
+
+    void getBackendProviderAsync()
+      .then((provider) =>
+        provider.donations.findByDonorId
+          ? provider.donations.findByDonorId(donorId)
+          : provider.donations.findAll().then((rows) => rows.filter((d) => d.donorId === donorId))
+      )
+      .then((rows) => {
+        if (loadSeqRef.current !== requestSeq) return;
+        const scopedRows = rows.filter((d) => d.donorId === donorId);
+        setRemoteDonations(scopedRows);
+        setLoadError(null);
+        const activeLen = scopedRows.filter((d) => ACTIVE_STATUSES.includes(d.status)).length;
+        onActiveCountChange?.(activeLen);
+      })
+      .catch((err) => {
+        if (loadSeqRef.current === requestSeq) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Unable to load your donations from FoodBridge servers.';
+          setLoadError(msg);
+          setRemoteDonations([]);
+          onActiveCountChange?.(0);
+        }
+      })
+      .finally(() => {
+        if (loadSeqRef.current === requestSeq) {
+          setLoadingDonations(false);
+        }
+      });
+  }, [isSupabaseMode, donorId, reloadNonce, onActiveCountChange]);
+
+  const myDonations = isSupabaseMode
+    ? remoteDonations
+    : donorId
+    ? donationService.getDonationsByDonor(donorId)
+    : [];
+
+  const triggerRemoteReload = (showSpinner = false) => {
+    if (isSupabaseMode) {
+      if (showSpinner) {
+        setLoadingDonations(true);
+      }
+      setLoadError(null);
+      setReloadNonce((n) => n + 1);
+    }
+  };
 
   const openCreatePage = () => {
-    if (isSupabaseMode) {
+    if (isSupabaseMode && !canOperateSupabase) {
       onShowToast(
-        'Donation posting is disabled in Phase 9C until live donation tables are connected.',
-        'info'
+        'Account verification pending: Administrator verification is required before posting donations.',
+        'error'
       );
       return;
     }
@@ -123,18 +213,23 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
     onNavigate('donor_create');
   };
 
-  // Sync when initialTab prop changes from sidebar/router
+  // Sync when initialTab prop changes from sidebar/router and refresh live donor records
   useEffect(() => {
+    const tabChanged = prevInitialTabRef.current !== initialTab;
+    prevInitialTabRef.current = initialTab;
     if (initialTab) {
       if (initialTab === 'create') {
         setActiveTab('create');
       } else {
         setEditingDonation(null);
         setActiveTab(initialTab);
+        if (tabChanged && isSupabaseMode && donorId) {
+          setReloadNonce((n) => n + 1);
+        }
       }
     }
     setOpenMenu(null);
-  }, [initialTab]);
+  }, [initialTab, isSupabaseMode, donorId]);
 
   // Close overflow menu on Escape, outside click, or scroll
   useEffect(() => {
@@ -199,6 +294,13 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
   const hasDemoRecords = Boolean(user?.isDemoUser) || myDonations.some((d) => d.origin === 'curated_demo');
 
   const openEditPage = (donation: FoodDonation) => {
+    if (isSupabaseMode && !canOperateSupabase) {
+      onShowToast(
+        'Account verification pending: Administrator verification is required before editing listings.',
+        'error'
+      );
+      return;
+    }
     if (donation.status !== 'available') {
       onShowToast(`Cannot edit listing: Already ${donation.status.replace(/_/g, ' ')}.`, 'error');
       return;
@@ -208,9 +310,41 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
     onNavigate('donor_create');
   };
 
-  const handleConfirmCancelListing = (e: React.FormEvent) => {
+  const handleConfirmCancelListing = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!cancellingDonation) return;
+    if (!cancellingDonation || isCancelling) return;
+    setCancelError(null);
+
+    if (isSupabaseMode) {
+      if (!canOperateSupabase) {
+        setCancelError('Account verification pending: Administrator verification is required.');
+        return;
+      }
+      setIsCancelling(true);
+      try {
+        const provider = await getBackendProviderAsync();
+        const res = await provider.donations.cancelByDonor(
+          cancellingDonation.id,
+          cancelReasonInput
+        );
+        if (res.success) {
+          onShowToast(`Donation "${cancellingDonation.foodName}" cancelled.`, 'info');
+          setCancellingDonation(null);
+          triggerRemoteReload();
+        } else {
+          setCancelError(res.error || 'Unable to cancel donation.');
+        }
+      } catch (err) {
+        setCancelError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to reach FoodBridge servers to cancel listing.'
+        );
+      } finally {
+        setIsCancelling(false);
+      }
+      return;
+    }
 
     const res = donationService.cancelDonationByDonor(
       cancellingDonation.id,
@@ -268,7 +402,9 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
     ? myDonations.find((d) => d.id === openMenu.donationId) || null
     : null;
 
-  if (activeTab === 'create' && !isSupabaseMode) {
+  const effectiveTab = activeTab === 'create' && !canOperateSupabase ? 'overview' : activeTab;
+
+  if (effectiveTab === 'create') {
     return (
       <DonorDonationForm
         user={user}
@@ -278,9 +414,20 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
           setActiveTab('donations');
           onNavigate('donor_donations');
         }}
-        onSuccess={() => {
+        onSuccess={(savedDonation) => {
+          if (isSupabaseMode) {
+            setRemoteDonations((prev) => {
+              const exists = prev.some((d) => d.id === savedDonation.id);
+              const next = exists
+                ? prev.map((d) => (d.id === savedDonation.id ? savedDonation : d))
+                : [savedDonation, ...prev];
+              onActiveCountChange?.(next.filter((d) => ACTIVE_STATUSES.includes(d.status)).length);
+              return next;
+            });
+          }
           setEditingDonation(null);
           setActiveTab('donations');
+          triggerRemoteReload(false);
           onNavigate('donor_donations');
         }}
         onShowToast={onShowToast}
@@ -289,12 +436,54 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
     );
   }
 
+  const renderSupabaseStatePanel = () => {
+    if (!isSupabaseMode) return null;
+    if (loadingDonations) {
+      return (
+        <div
+          role="status"
+          aria-live="polite"
+          className="bg-white border border-[#E2DFD2] rounded-xl p-8 flex flex-col items-center justify-center gap-3"
+        >
+          <div className="w-7 h-7 border-2 border-[#183D2B]/20 border-t-[#183D2B] rounded-full animate-spin" />
+          <p className="text-sm text-[#50544C]">Loading your account&apos;s donations...</p>
+        </div>
+      );
+    }
+    if (loadError) {
+      return (
+        <div
+          role="alert"
+          className="bg-white border border-red-200 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+        >
+          <div className="flex items-start gap-3">
+            <AlertCircle className="w-5 h-5 text-red-700 shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="space-y-1">
+              <p className="text-sm font-semibold text-red-900">Unable to load donations</p>
+              <p className="text-xs text-red-800">{loadError}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => triggerRemoteReload(true)}
+            className="min-h-[40px] px-4 py-2 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] rounded-lg shrink-0 cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      );
+    }
+    return null;
+  };
+
+  const supabaseBlock = renderSupabaseStatePanel();
+
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
       {/* ============================================================
           PAGE 1: OVERVIEW
           ============================================================ */}
-      {activeTab === 'overview' && (
+      {effectiveTab === 'overview' && (
         <div className="space-y-6 tab-pane-transition">
           {/* Header: Simple Welcome + Actual Org Name + Primary Donate Food CTA */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-[#E2DFD2]">
@@ -311,8 +500,12 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
             <button
               type="button"
               onClick={openCreatePage}
-              disabled={isSupabaseMode}
-              title={isSupabaseMode ? 'Disabled until live operational backend is connected' : undefined}
+              disabled={!canOperateSupabase}
+              title={
+                !canOperateSupabase
+                  ? 'Administrator verification is required before posting donations'
+                  : undefined
+              }
               className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-[#F7F6F0] bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded-lg min-h-[44px] shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Plus className="w-4 h-4" aria-hidden="true" />
@@ -320,7 +513,11 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
             </button>
           </div>
 
-          {/* 3 Compact Statistics */}
+          {supabaseBlock ? (
+            supabaseBlock
+          ) : (
+            <>
+              {/* 3 Compact Statistics */}
           <section aria-label="Donor summary statistics" className="space-y-2.5">
             <div className="bg-white border border-[#E2DFD2] rounded-xl grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[#E2DFD2]">
               <div className="p-5 space-y-1">
@@ -494,13 +691,15 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
               </div>
             )}
           </section>
+            </>
+          )}
         </div>
       )}
 
       {/* ============================================================
           PAGE 2: MY DONATIONS (ACTIVE LISTINGS)
           ============================================================ */}
-      {activeTab === 'donations' && (
+      {effectiveTab === 'donations' && (
         <div className="space-y-5 tab-pane-transition">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-[#E2DFD2]">
             <div>
@@ -515,8 +714,12 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
             <button
               type="button"
               onClick={openCreatePage}
-              disabled={isSupabaseMode}
-              title={isSupabaseMode ? 'Disabled until live operational backend is connected' : undefined}
+              disabled={!canOperateSupabase}
+              title={
+                !canOperateSupabase
+                  ? 'Administrator verification is required before posting donations'
+                  : undefined
+              }
               className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-[#F7F6F0] bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded-lg min-h-[44px] shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Plus className="w-4 h-4" aria-hidden="true" />
@@ -564,8 +767,11 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
             </button>
           </div>
 
-          <div className="bg-white rounded-xl border border-[#E2DFD2] overflow-hidden">
-            {filteredActiveDonations.length === 0 ? (
+          {supabaseBlock ? (
+            supabaseBlock
+          ) : (
+            <div className="bg-white rounded-xl border border-[#E2DFD2] overflow-hidden">
+              {filteredActiveDonations.length === 0 ? (
               <EmptyState
                 variant="donor-donations"
                 compact
@@ -723,14 +929,15 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
                 </div>
               </>
             )}
-          </div>
+            </div>
+          )}
         </div>
       )}
 
       {/* ============================================================
           PAGE 3: DONATION HISTORY
           ============================================================ */}
-      {activeTab === 'history' && (
+      {effectiveTab === 'history' && (
         <div className="space-y-5 tab-pane-transition">
           <div className="pb-5 border-b border-[#E2DFD2]">
             <h1 className="font-editorial text-2xl sm:text-3xl font-bold text-[#183D2B]">
@@ -772,23 +979,42 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
             </button>
           </div>
 
-          <div className="bg-white rounded-xl border border-[#E2DFD2] overflow-hidden">
-            {filteredHistoryDonations.length === 0 ? (
-              <EmptyState
-                variant="donor-history"
-                compact
-                title={historySubFilter === 'all' ? 'No donation history yet' : 'No matching history'}
-                description={
-                  historySubFilter === 'all'
-                    ? 'Completed deliveries and cancelled listings will appear here.'
-                    : 'Switch filters or show all history records.'
-                }
-                actionText={historySubFilter === 'all' ? 'Donate Food' : 'Show All History'}
-                actionIcon={historySubFilter === 'all' ? <Plus className="w-4 h-4" /> : undefined}
-                onAction={historySubFilter === 'all' ? openCreatePage : () => setHistorySubFilter('all')}
-                className="border-0 shadow-none"
-              />
-            ) : (
+          {supabaseBlock ? (
+            supabaseBlock
+          ) : (
+            <div className="bg-white rounded-xl border border-[#E2DFD2] overflow-hidden">
+              {filteredHistoryDonations.length === 0 ? (
+                <EmptyState
+                  variant="donor-history"
+                  compact
+                  title={historySubFilter === 'all' ? 'No donation history yet' : 'No matching history'}
+                  description={
+                    historySubFilter === 'all'
+                      ? 'Completed deliveries and cancelled listings will appear here.'
+                      : 'Switch filters or show all history records.'
+                  }
+                  actionText={
+                    historySubFilter === 'all'
+                      ? canOperateSupabase
+                        ? 'Donate Food'
+                        : undefined
+                      : 'Show All History'
+                  }
+                  actionIcon={
+                    historySubFilter === 'all' && canOperateSupabase ? (
+                      <Plus className="w-4 h-4" />
+                    ) : undefined
+                  }
+                  onAction={
+                    historySubFilter === 'all'
+                      ? canOperateSupabase
+                        ? openCreatePage
+                        : undefined
+                      : () => setHistorySubFilter('all')
+                  }
+                  className="border-0 shadow-none"
+                />
+              ) : (
               <>
                 {/* Desktop History Table */}
                 <div className="hidden md:block overflow-x-auto">
@@ -876,7 +1102,8 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
                 </div>
               </>
             )}
-          </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -905,7 +1132,7 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
             <span>Safety Audit</span>
           </button>
 
-          {activeMenuDonation.status === 'available' && (
+          {canOperateSupabase && activeMenuDonation.status === 'available' && (
             <button
               type="button"
               role="menuitem"
@@ -921,13 +1148,17 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
             </button>
           )}
 
-          {['available', 'reserved', 'assigned', 'arrived_at_donor'].includes(activeMenuDonation.status) && (
+          {canOperateSupabase &&
+            ['available', 'reserved', 'assigned', 'arrived_at_donor'].includes(
+              activeMenuDonation.status
+            ) && (
             <button
               type="button"
               role="menuitem"
               onClick={() => {
                 const target = activeMenuDonation;
                 setOpenMenu(null);
+                setCancelError(null);
                 setCancellingDonation(target);
               }}
               className="w-full px-3.5 py-2.5 text-left text-red-700 hover:bg-red-50 flex items-center gap-2 cursor-pointer"
@@ -947,7 +1178,12 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
       {cancellingDonation && (
         <AccessibleModal
           isOpen={Boolean(cancellingDonation)}
-          onClose={() => setCancellingDonation(null)}
+          onClose={() => {
+            if (!isCancelling) {
+              setCancellingDonation(null);
+              setCancelError(null);
+            }
+          }}
           aria-labelledby="cancel-donation-title"
         >
           <div className="bg-[#F7F6F0] rounded-xl max-w-md w-full border border-[#E2DFD2] shadow-2xl p-4 sm:p-6 space-y-4">
@@ -960,13 +1196,26 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setCancellingDonation(null)}
+                disabled={isCancelling}
+                onClick={() => {
+                  setCancellingDonation(null);
+                  setCancelError(null);
+                }}
                 aria-label="Close dialog"
-                className="text-[#50544C] hover:text-[#252923] p-1.5 min-w-[36px] min-h-[36px] flex items-center justify-center rounded focus-visible:ring-2 focus-visible:ring-[#183D2B] focus-visible:outline-none cursor-pointer"
+                className="text-[#50544C] hover:text-[#252923] p-1.5 min-w-[36px] min-h-[36px] flex items-center justify-center rounded focus-visible:ring-2 focus-visible:ring-[#183D2B] focus-visible:outline-none cursor-pointer disabled:opacity-50"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {cancelError && (
+              <div
+                role="alert"
+                className="p-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800"
+              >
+                {cancelError}
+              </div>
+            )}
 
             <p className="text-xs text-[#50544C]">
               Are you sure you want to cancel the donation for{' '}
@@ -986,7 +1235,8 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
                 <select
                   value={cancelReasonInput}
                   onChange={(e) => setCancelReasonInput(e.target.value)}
-                  className="w-full px-3 py-2.5 sm:py-2 text-base sm:text-xs bg-white border border-[#E2DFD2] rounded"
+                  disabled={isCancelling}
+                  className="w-full px-3 py-2.5 sm:py-2 text-base sm:text-xs bg-white border border-[#E2DFD2] rounded disabled:opacity-60"
                 >
                   <option value="Surplus lot no longer available">Surplus lot no longer available</option>
                   <option value="Internal kitchen use / served to banquet guests">Internal kitchen use / served to banquet guests</option>
@@ -999,16 +1249,21 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
               <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setCancellingDonation(null)}
-                  className="min-h-[44px] sm:min-h-[38px] px-4 py-2 text-xs font-semibold text-[#50544C] hover:text-[#252923] rounded flex items-center justify-center cursor-pointer"
+                  disabled={isCancelling}
+                  onClick={() => {
+                    setCancellingDonation(null);
+                    setCancelError(null);
+                  }}
+                  className="min-h-[44px] sm:min-h-[38px] px-4 py-2 text-xs font-semibold text-[#50544C] hover:text-[#252923] rounded flex items-center justify-center cursor-pointer disabled:opacity-50"
                 >
                   Keep Listing
                 </button>
                 <button
                   type="submit"
-                  className="min-h-[44px] sm:min-h-[38px] px-4 py-2 text-xs font-semibold text-white bg-red-800 hover:bg-red-900 rounded flex items-center justify-center cursor-pointer"
+                  disabled={isCancelling}
+                  className="min-h-[44px] sm:min-h-[38px] px-4 py-2 text-xs font-semibold text-white bg-red-800 hover:bg-red-900 rounded flex items-center justify-center cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  Confirm Cancellation
+                  {isCancelling ? 'Cancelling...' : 'Confirm Cancellation'}
                 </button>
               </div>
             </form>

@@ -107,12 +107,28 @@ export interface CreateDonationInput {
   bestBeforeTimestamp?: string;
   specialHandlingNotes?: string;
   photoUrl?: string;
+  clientRequestId?: string;
 }
+
+export type UpdateDonationInput = Omit<CreateDonationInput, 'photoUrl' | 'clientRequestId'>;
 
 export interface IAsyncDonationRepository {
   findAll(): Promise<FoodDonation[]>;
+  findByDonorId?(donorId: string): Promise<FoodDonation[]>;
   findById(id: string): Promise<FoodDonation | null>;
-  createAtomic(input: CreateDonationInput, legacyFallback?: FoodDonation): Promise<{ success: boolean; donationId?: string; error?: string }>;
+  createAtomic(
+    input: CreateDonationInput,
+    legacyFallback?: FoodDonation
+  ): Promise<{
+    success: boolean;
+    donationId?: string;
+    idempotentReplay?: boolean;
+    error?: string;
+  }>;
+  updateAtomic?(
+    donationId: string,
+    input: UpdateDonationInput
+  ): Promise<{ success: boolean; donationId?: string; error?: string }>;
   cancelByDonor(donationId: string, reason?: string): Promise<{ success: boolean; error?: string }>;
   getContactInfo(donationId: string): Promise<{ donorContactPhone?: string; ngoContactPhone?: string; volunteerPhone?: string }>;
 }
