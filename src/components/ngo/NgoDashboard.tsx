@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { donationService } from '../../services/donationService';
 import { volunteerService, calculateDistanceKm } from '../../services/volunteerService';
 import { demandRepository, reservationRepository } from '../../repositories';
+import { getBackendProviderAsync } from '../../backend';
 import { resolveBackendMode } from '../../backend/config';
 import { FoodCategory, FoodDonation, NgoDemandRequest, UserProfile } from '../../types';
 import { StatusBadge } from '../common/StatusBadge';
@@ -49,6 +50,7 @@ interface NgoDashboardProps {
   onViewSafetyAudit: (donation: FoodDonation) => void;
   onShowToast: (msg: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
   onNavigate: (view: string) => void;
+  onActiveCountChange?: (count: number) => void;
   initialTab?: 'overview' | 'discover' | 'reservations' | 'deliveries' | 'history';
 }
 
@@ -127,8 +129,10 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
   onViewSafetyAudit,
   onShowToast,
   onNavigate,
+  onActiveCountChange,
   initialTab = 'overview',
 }) => {
+  const isSupabaseMode = resolveBackendMode() === 'supabase';
   const [activeTab, setActiveTab] = useState<'overview' | 'discover' | 'claims' | 'history'>(() =>
     mapInitialTab(initialTab)
   );
@@ -136,6 +140,31 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
     initialTab === 'deliveries' ? 'in_transit' : 'all'
   );
   const [expandedRouteClaimId, setExpandedRouteClaimId] = useState<string | null>(null);
+
+  // Supabase async NGO state (strictly scoped per ngoId, never mixed with local demo records)
+  const [remoteDonations, setRemoteDonations] = useState<FoodDonation[]>([]);
+  const [loadingDonations, setLoadingDonations] = useState<boolean>(
+    () => resolveBackendMode() === 'supabase'
+  );
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const loadSeqRef = useRef(0);
+  const prevNgoIdRef = useRef<string | null>(null);
+  const prevInitialTabRef = useRef(initialTab);
+  const pendingHoldRef = useRef<{ donationId: string; ngoId: string; isSupabase: boolean } | null>(null);
+  const demandClientRequestIdRef = useRef<string>('');
+
+  const getLocalTodayYmd = () => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+      now.getDate()
+    ).padStart(2, '0')}`;
+  };
+
+  const nextDemandRequestId = () =>
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? `dem_req_${crypto.randomUUID()}`
+      : `dem_req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
   // Discover Food filters
   const [selectedDonationId, setSelectedDonationId] = useState<string | undefined>(undefined);
@@ -147,11 +176,15 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
   const [showMoreFilters, setShowMoreFilters] = useState(false);
   const [mobileDiscoverView, setMobileDiscoverView] = useState<'list' | 'map'>('list');
 
-  // Modals
+  // Modals & operation locks
   const [inspectDonation, setInspectDonation] = useState<FoodDonation | null>(null);
   const [reservingDonation, setReservingDonation] = useState<FoodDonation | null>(null);
+  const [lockExpiresAtMs, setLockExpiresAtMs] = useState<number | null>(null);
   const [lockSecondsRemaining, setLockSecondsRemaining] = useState<number>(90);
+  const [lockingDonationId, setLockingDonationId] = useState<string | null>(null);
   const [confirmLocking, setConfirmLocking] = useState(false);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
+  const [releasingDonationId, setReleasingDonationId] = useState<string | null>(null);
   const [receiptDonation, setReceiptDonation] = useState<FoodDonation | null>(null);
 
   // NGO Confirm Receipt Modal
@@ -159,6 +192,8 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
   const [receivedKgInput, setReceivedKgInput] = useState<string>('');
   const [receivingSupervisorInput, setReceivingSupervisorInput] = useState<string>('');
   const [receiptNotesInput, setReceiptNotesInput] = useState<string>('');
+  const [isSubmittingReceipt, setIsSubmittingReceipt] = useState(false);
+  const [receiptError, setReceiptError] = useState<string | null>(null);
 
   // Discrepancy Reporting Modal
   const [discrepancyDonation, setDiscrepancyDonation] = useState<FoodDonation | null>(null);
@@ -167,22 +202,118 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
   >('damaged_food');
   const [issueDetailsInput, setIssueDetailsInput] = useState<string>('');
   const [issueWeightInput, setIssueWeightInput] = useState<string>('');
+  const [isSubmittingIssue, setIsSubmittingIssue] = useState(false);
+  const [issueError, setIssueError] = useState<string | null>(null);
 
   // Separate NGO Demand Submission Modal ("Request Food")
   const [showRequestFoodModal, setShowRequestFoodModal] = useState(false);
   const [requestCategory, setRequestCategory] = useState<FoodCategory>('prepared_meals');
   const [requestDailyKg, setRequestDailyKg] = useState<string>('');
   const [requestUrgency, setRequestUrgency] = useState<'normal' | 'medium' | 'high' | ''>('');
+  const [requestRequiredDate, setRequestRequiredDate] = useState<string>('');
   const [requestNotes, setRequestNotes] = useState('');
   const [requestFormError, setRequestFormError] = useState<string | null>(null);
+  const [isSubmittingDemand, setIsSubmittingDemand] = useState(false);
 
   const ngoId = user?.role === 'ngo' && user?.id ? user.id : '';
+  const canOperateSupabase = !isSupabaseMode || Boolean(user?.verified);
   const ngoName = user?.organizationName || user?.fullName || '';
   const ngoAddress = user?.address || '';
-  const ngoLat = typeof user?.lat === 'number' ? user.lat : undefined;
-  const ngoLng = typeof user?.lng === 'number' ? user.lng : undefined;
+  const ngoLat = typeof user?.lat === 'number' && !Number.isNaN(user.lat) ? user.lat : undefined;
+  const ngoLng = typeof user?.lng === 'number' && !Number.isNaN(user.lng) ? user.lng : undefined;
+
+  const triggerRemoteReload = (showSpinner = false) => {
+    if (isSupabaseMode) {
+      if (showSpinner) {
+        setLoadingDonations(true);
+      }
+      setLoadError(null);
+      setReloadNonce((n) => n + 1);
+    }
+  };
+
+  // Clear cached NGO state immediately on user switch/signout and ignore stale async responses
+  useEffect(() => {
+    if (!isSupabaseMode) return;
+
+    const isNgoSwitch = prevNgoIdRef.current !== ngoId;
+    prevNgoIdRef.current = ngoId;
+
+    if (isNgoSwitch) {
+      setRemoteDonations([]);
+      setLoadError(null);
+      setInspectDonation(null);
+      setReservingDonation(null);
+      setLockExpiresAtMs(null);
+      setConfirmError(null);
+      setConfirmReceiptDonation(null);
+      setReceiptError(null);
+      setDiscrepancyDonation(null);
+      setIssueError(null);
+      setReceiptDonation(null);
+      setShowRequestFoodModal(false);
+      setRequestFormError(null);
+      setExpandedRouteClaimId(null);
+      pendingHoldRef.current = null;
+      demandClientRequestIdRef.current = '';
+    }
+
+    if (!ngoId) {
+      setLoadingDonations(false);
+      onActiveCountChange?.(0);
+      return;
+    }
+
+    const requestSeq = ++loadSeqRef.current;
+    if (isNgoSwitch) {
+      setLoadingDonations(true);
+    }
+
+    void getBackendProviderAsync()
+      .then((provider) => provider.donations.findAll())
+      .then((rows) => {
+        if (loadSeqRef.current !== requestSeq) return;
+        setRemoteDonations(rows);
+        setLoadError(null);
+        const activeLen = rows.filter(
+          (d) => d.reservedByNgoId === ngoId && CLAIMED_ACTIVE_STATUSES.includes(d.status)
+        ).length;
+        onActiveCountChange?.(activeLen);
+      })
+      .catch((err) => {
+        if (loadSeqRef.current !== requestSeq) return;
+        setLoadError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to load NGO records from FoodBridge servers.'
+        );
+        setRemoteDonations([]);
+        onActiveCountChange?.(0);
+      })
+      .finally(() => {
+        if (loadSeqRef.current === requestSeq) {
+          setLoadingDonations(false);
+        }
+      });
+  }, [isSupabaseMode, ngoId, reloadNonce, onActiveCountChange]);
 
   useEffect(() => {
+    const tabChanged = prevInitialTabRef.current !== initialTab;
+    prevInitialTabRef.current = initialTab;
+    if (tabChanged && pendingHoldRef.current) {
+      const abandonedHold = pendingHoldRef.current;
+      pendingHoldRef.current = null;
+      if (abandonedHold.isSupabase) {
+        void getBackendProviderAsync()
+          .then((p) => p.reservations.releaseLock(abandonedHold.donationId, abandonedHold.ngoId))
+          .catch(() => {});
+      } else {
+        reservationRepository.releaseLock(abandonedHold.donationId, abandonedHold.ngoId);
+      }
+      setReservingDonation(null);
+      setLockExpiresAtMs(null);
+      setConfirmError(null);
+    }
     if (initialTab) {
       setActiveTab(mapInitialTab(initialTab));
       if (initialTab === 'deliveries') {
@@ -190,20 +321,54 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
       } else if (initialTab === 'reservations') {
         setClaimsFilter('all');
       }
+      if (tabChanged && isSupabaseMode && ngoId) {
+        setReloadNonce((n) => n + 1);
+      }
     }
     setExpandedRouteClaimId(null);
-  }, [initialTab]);
+  }, [initialTab, isSupabaseMode, ngoId]);
 
-  // Live 90-second temporary hold countdown while confirmation modal is open
+  // Live temporary hold countdown derived from server expiry timestamp in Supabase mode
   useEffect(() => {
     if (!reservingDonation) return;
+    const targetId = reservingDonation.id;
+
+    if (isSupabaseMode) {
+      const targetExpires = lockExpiresAtMs ?? Date.now() + 90_000;
+      const syncRemaining = () => {
+        const secs = Math.max(0, Math.ceil((targetExpires - Date.now()) / 1000));
+        setLockSecondsRemaining(secs);
+        return secs;
+      };
+      syncRemaining();
+
+      const interval = setInterval(() => {
+        const secs = syncRemaining();
+        if (secs <= 0) {
+          clearInterval(interval);
+          pendingHoldRef.current = null;
+          if (ngoId) {
+            void getBackendProviderAsync()
+              .then((p) => p.reservations.releaseLock(targetId, ngoId))
+              .catch(() => {});
+          }
+          setReservingDonation(null);
+          setLockExpiresAtMs(null);
+          setConfirmError(null);
+          onShowToast('Your temporary hold expired. Select Reserve Food again to continue.', 'warning');
+          triggerRemoteReload(false);
+        }
+      }, 1000);
+      return () => clearInterval(interval);
+    }
+
     setLockSecondsRemaining(90);
     const interval = setInterval(() => {
       setLockSecondsRemaining((prev) => {
         if (prev <= 1) {
           clearInterval(interval);
           if (ngoId) {
-            reservationRepository.releaseLock(reservingDonation.id, ngoId);
+            reservationRepository.releaseLock(targetId, ngoId);
           }
           setReservingDonation(null);
           onShowToast('Your temporary hold expired. Select Reserve Food again to continue.', 'warning');
@@ -213,9 +378,38 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
       });
     }, 1000);
     return () => clearInterval(interval);
-  }, [reservingDonation?.id]);
+  }, [reservingDonation?.id, isSupabaseMode, lockExpiresAtMs, ngoId]);
+
+  useEffect(() => {
+    return () => {
+      const activeHold = pendingHoldRef.current;
+      if (!activeHold) return;
+      pendingHoldRef.current = null;
+      if (activeHold.isSupabase) {
+        void getBackendProviderAsync()
+          .then((p) => p.reservations.releaseLock(activeHold.donationId, activeHold.ngoId))
+          .catch(() => {});
+      } else {
+        reservationRepository.releaseLock(activeHold.donationId, activeHold.ngoId);
+      }
+    };
+  }, []);
 
   const handleTabSelect = (tab: 'overview' | 'discover' | 'claims' | 'history') => {
+    const activeHold = pendingHoldRef.current;
+    if (activeHold && tab !== 'discover' && !confirmLocking) {
+      pendingHoldRef.current = null;
+      if (activeHold.isSupabase) {
+        void getBackendProviderAsync()
+          .then((p) => p.reservations.releaseLock(activeHold.donationId, activeHold.ngoId))
+          .catch(() => {});
+      } else {
+        reservationRepository.releaseLock(activeHold.donationId, activeHold.ngoId);
+      }
+      setReservingDonation(null);
+      setLockExpiresAtMs(null);
+      setConfirmError(null);
+    }
     setActiveTab(tab);
     setExpandedRouteClaimId(null);
     if (tab === 'overview') onNavigate('ngo_overview');
@@ -239,8 +433,7 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
     minQuantityKg > 0 ||
     pickupDeadlineHours < 24;
 
-  const isSupabaseMode = resolveBackendMode() === 'supabase';
-  const allDonations = isSupabaseMode ? [] : donationService.getAllDonations();
+  const allDonations = isSupabaseMode ? remoteDonations : donationService.getAllDonations();
 
   const getApproxDistanceKm = (d: FoodDonation): number | null => {
     if (
@@ -327,29 +520,170 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
     Boolean(user?.isDemoUser) ||
     [...myActiveClaims, ...completedHistory].some((d) => d.origin === 'curated_demo');
 
+  useEffect(() => {
+    if (!isSupabaseMode) return;
+    onActiveCountChange?.(myActiveClaims.length);
+  }, [isSupabaseMode, myActiveClaims.length, onActiveCountChange]);
+
+  const mergeRemoteDonation = (saved: FoodDonation) => {
+    setRemoteDonations((prev) => {
+      const exists = prev.some((d) => d.id === saved.id);
+      return exists ? prev.map((d) => (d.id === saved.id ? saved : d)) : [saved, ...prev];
+    });
+  };
+
   // Step 1: Acquire temporary hold before confirming reservation
-  const handleInitiateReservation = (donation: FoodDonation) => {
+  const handleInitiateReservation = async (donation: FoodDonation) => {
+    if (isSupabaseMode) {
+      if (!canOperateSupabase) {
+        onShowToast(
+          'Account verification pending: Administrator verification is required before reserving food.',
+          'error'
+        );
+        return;
+      }
+      if (lockingDonationId) return;
+      setLockingDonationId(donation.id);
+      try {
+        const provider = await getBackendProviderAsync();
+        const lockResult = await provider.reservations.acquireLock(donation.id, ngoId, 90);
+        if (!lockResult.success) {
+          onShowToast(lockResult.error || 'Food listing is no longer available.', 'error');
+          triggerRemoteReload(false);
+          return;
+        }
+        const expiresMs = lockResult.lockExpiresAt
+          ? new Date(lockResult.lockExpiresAt).getTime()
+          : Date.now() + 90_000;
+        setLockExpiresAtMs(expiresMs);
+        setLockSecondsRemaining(Math.max(1, Math.ceil((expiresMs - Date.now()) / 1000)));
+        setConfirmError(null);
+        pendingHoldRef.current = { donationId: donation.id, ngoId, isSupabase: true };
+        setInspectDonation(null);
+        setReservingDonation(donation);
+      } catch (err) {
+        onShowToast(
+          err instanceof Error
+            ? err.message
+            : 'Unable to reach FoodBridge servers to hold this listing.',
+          'error'
+        );
+      } finally {
+        setLockingDonationId(null);
+      }
+      return;
+    }
+
     const lockResult = donationService.acquireReservationLock(donation.id, ngoId, user?.role || 'ngo', 90);
     if (!lockResult.success) {
       onShowToast(lockResult.error || 'Food listing is no longer available.', 'error');
       return;
     }
 
+    pendingHoldRef.current = { donationId: donation.id, ngoId, isSupabase: false };
     setInspectDonation(null);
     setReservingDonation(donation);
   };
 
   // Release temporary reservation lock if user cancels confirmation dialog
   const handleCancelReservationDialog = () => {
+    if (confirmLocking) return;
+    pendingHoldRef.current = null;
     if (reservingDonation && ngoId) {
-      reservationRepository.releaseLock(reservingDonation.id, ngoId);
+      const targetId = reservingDonation.id;
+      if (isSupabaseMode) {
+        void getBackendProviderAsync()
+          .then((p) => p.reservations.releaseLock(targetId, ngoId))
+          .catch(() => {});
+      } else {
+        reservationRepository.releaseLock(targetId, ngoId);
+      }
     }
     setReservingDonation(null);
+    setLockExpiresAtMs(null);
+    setConfirmError(null);
   };
 
-  // Step 2: Confirm reservation
-  const handleConfirmReservationSubmit = () => {
-    if (!reservingDonation) return;
+  // Step 2: Confirm reservation (with server-state reconciliation on ambiguous network failure)
+  const handleConfirmReservationSubmit = async () => {
+    if (!reservingDonation || confirmLocking) return;
+
+    if (isSupabaseMode) {
+      if (!canOperateSupabase) {
+        setConfirmError('Account verification pending: NGO verification is required.');
+        return;
+      }
+      const target = reservingDonation;
+      setConfirmLocking(true);
+      setConfirmError(null);
+      try {
+        const provider = await getBackendProviderAsync();
+        const result = await provider.reservations.confirmReservation(target.id, {
+          id: ngoId,
+          name: ngoName,
+          address: ngoAddress,
+          lat: typeof ngoLat === 'number' ? ngoLat : 0,
+          lng: typeof ngoLng === 'number' ? ngoLng : 0,
+        });
+
+        if (result.success) {
+          pendingHoldRef.current = null;
+          const confirmedDonation =
+            result.donation || (await provider.donations.findById(target.id)) || undefined;
+          if (confirmedDonation) {
+            mergeRemoteDonation(confirmedDonation);
+          }
+          setReservingDonation(null);
+          setLockExpiresAtMs(null);
+          setConfirmError(null);
+          onShowToast(
+            `Reservation confirmed for "${confirmedDonation?.foodName || target.foodName}". Volunteer pickup requested.`,
+            'success'
+          );
+          setClaimsFilter('awaiting_volunteer');
+          handleTabSelect('claims');
+          triggerRemoteReload(false);
+        } else {
+          setConfirmError(result.error || 'Could not complete reservation.');
+          triggerRemoteReload(false);
+        }
+      } catch (err) {
+        // Ambiguous network error reconciliation: check if server already recorded our reservation
+        try {
+          const provider = await getBackendProviderAsync();
+          const reconciled = await provider.donations.findById(target.id);
+          if (
+            reconciled &&
+            reconciled.reservedByNgoId === ngoId &&
+            CLAIMED_ACTIVE_STATUSES.includes(reconciled.status)
+          ) {
+            pendingHoldRef.current = null;
+            mergeRemoteDonation(reconciled);
+            setReservingDonation(null);
+            setLockExpiresAtMs(null);
+            setConfirmError(null);
+            onShowToast(
+              `Reservation confirmed for "${reconciled.foodName}". Volunteer pickup requested.`,
+              'success'
+            );
+            setClaimsFilter('awaiting_volunteer');
+            handleTabSelect('claims');
+            triggerRemoteReload(false);
+            return;
+          }
+        } catch {
+          // Preserve actionable error if server remains unreachable
+        }
+        setConfirmError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to confirm reservation with FoodBridge servers. Please retry or verify My Claims.'
+        );
+      } finally {
+        setConfirmLocking(false);
+      }
+      return;
+    }
 
     setConfirmLocking(true);
     const result = donationService.confirmReservation(reservingDonation.id, {
@@ -377,7 +711,38 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
   };
 
   // Step 3: Release active reservation (only when status === 'reserved')
-  const handleReleaseReservation = (donationId: string) => {
+  const handleReleaseReservation = async (donationId: string) => {
+    if (isSupabaseMode) {
+      if (!canOperateSupabase || releasingDonationId) return;
+      setReleasingDonationId(donationId);
+      try {
+        const provider = await getBackendProviderAsync();
+        const res = await provider.reservations.releaseReservation(
+          donationId,
+          ngoId,
+          ngoName,
+          'Released by NGO'
+        );
+        if (res.success) {
+          onShowToast('Reservation released. The food is available for other organizations.', 'info');
+          triggerRemoteReload(false);
+        } else {
+          onShowToast(res.error || 'Unable to release reservation.', 'error');
+          triggerRemoteReload(false);
+        }
+      } catch (err) {
+        onShowToast(
+          err instanceof Error
+            ? err.message
+            : 'Unable to reach FoodBridge servers to release reservation.',
+          'error'
+        );
+      } finally {
+        setReleasingDonationId(null);
+      }
+      return;
+    }
+
     const res = donationService.releaseReservation(donationId, ngoId, ngoName, 'Released by NGO');
     if (res.success) {
       onShowToast('Reservation released. The food is available for other organizations.', 'info');
@@ -388,6 +753,13 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
 
   // Step 4: Confirm receipt
   const handleOpenConfirmReceipt = (donation: FoodDonation) => {
+    if (isSupabaseMode && !canOperateSupabase) {
+      onShowToast(
+        'Account verification pending: Administrator verification is required before confirming receipt.',
+        'error'
+      );
+      return;
+    }
     setConfirmReceiptDonation(donation);
     const expectedKg =
       donation.quantity.pickupConfirmedKg ||
@@ -396,15 +768,95 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
     setReceivedKgInput(String(expectedKg));
     setReceivingSupervisorInput(user?.fullName || '');
     setReceiptNotesInput('');
+    setReceiptError(null);
   };
 
-  const handleSubmitConfirmReceipt = (e: React.FormEvent) => {
+  const handleSubmitConfirmReceipt = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!confirmReceiptDonation) return;
+    if (!confirmReceiptDonation || isSubmittingReceipt) return;
+    setReceiptError(null);
 
     const receivedKg = Number(receivedKgInput);
-    if (isNaN(receivedKg) || receivedKg <= 0) {
-      onShowToast('Enter a valid received quantity in kilograms.', 'error');
+    if (isNaN(receivedKg) || receivedKg <= 0 || receivedKg > 1000) {
+      setReceiptError('Enter a valid received quantity between 0.01 and 1000 kg.');
+      return;
+    }
+    const expectedKg =
+      confirmReceiptDonation.quantity.pickupConfirmedKg ||
+      confirmReceiptDonation.quantity.measuredKg ||
+      confirmReceiptDonation.quantity.donorEstimatedKg;
+    const minReasonable = Math.max(0.01, Math.round(expectedKg * 0.5 * 100) / 100);
+    const maxReasonable = Math.min(1000, Math.round((expectedKg * 1.25 + 0.5) * 100) / 100);
+    if (receivedKg < minReasonable || receivedKg > maxReasonable) {
+      setReceiptError(
+        `Received weight (${receivedKg} kg) differs significantly from expected weight (${expectedKg} kg). Verify the scale reading or use Report Issue to log a quantity discrepancy.`
+      );
+      return;
+    }
+    if (!receivingSupervisorInput.trim()) {
+      setReceiptError('Receiving staff or supervisor name is required.');
+      return;
+    }
+
+    if (isSupabaseMode) {
+      if (!canOperateSupabase) {
+        setReceiptError('Account verification pending: NGO verification is required.');
+        return;
+      }
+      const target = confirmReceiptDonation;
+      setIsSubmittingReceipt(true);
+      try {
+        const provider = await getBackendProviderAsync();
+        const res = await provider.deliveries.confirmReceipt(target.id, ngoId, ngoName, {
+          receivedKg,
+          receivingSupervisorName: receivingSupervisorInput.trim(),
+          notes: receiptNotesInput.trim() || undefined,
+        });
+
+        if (res.success) {
+          const updated = res.donation || (await provider.donations.findById(target.id)) || undefined;
+          if (updated) {
+            mergeRemoteDonation(updated);
+          }
+          setConfirmReceiptDonation(null);
+          setReceiptError(null);
+          onShowToast(
+            `Receipt confirmed for "${updated?.foodName || target.foodName}". ${Math.round(receivedKg / 0.35)} estimated meals logged.`,
+            'success'
+          );
+          if (updated?.impactReceipt) {
+            setReceiptDonation(updated);
+          }
+          handleTabSelect('history');
+          triggerRemoteReload(false);
+        } else {
+          setReceiptError(res.error || 'Failed to confirm receipt.');
+          triggerRemoteReload(false);
+        }
+      } catch (err) {
+        try {
+          const provider = await getBackendProviderAsync();
+          const reconciled = await provider.donations.findById(target.id);
+          if (reconciled && reconciled.status === 'delivered' && reconciled.reservedByNgoId === ngoId) {
+            mergeRemoteDonation(reconciled);
+            setConfirmReceiptDonation(null);
+            setReceiptError(null);
+            if (reconciled.impactReceipt) {
+              setReceiptDonation(reconciled);
+            }
+            handleTabSelect('history');
+            triggerRemoteReload(false);
+            return;
+          }
+        } catch {
+          // Keep actionable error message below
+        }
+        setReceiptError(
+          err instanceof Error ? err.message : 'Unable to reach FoodBridge servers to confirm receipt.'
+        );
+      } finally {
+        setIsSubmittingReceipt(false);
+      }
       return;
     }
 
@@ -414,9 +866,8 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
       notes: receiptNotesInput,
     });
 
-    setConfirmReceiptDonation(null);
-
     if (res.success && res.donation) {
+      setConfirmReceiptDonation(null);
       onShowToast(
         `Receipt confirmed for "${res.donation.foodName}". ${Math.round(receivedKg / 0.35)} estimated meals logged.`,
         'success'
@@ -426,14 +877,61 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
       }
       handleTabSelect('history');
     } else {
+      setReceiptError(res.error || 'Failed to confirm receipt.');
       onShowToast(res.error || 'Failed to confirm receipt.', 'error');
     }
   };
 
   // Discrepancy Reporting
-  const handleSubmitDiscrepancy = (e: React.FormEvent) => {
+  const handleSubmitDiscrepancy = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!discrepancyDonation) return;
+    if (!discrepancyDonation || isSubmittingIssue) return;
+    setIssueError(null);
+
+    if (!issueDetailsInput.trim()) {
+      setIssueError('Please describe the issue before submitting.');
+      return;
+    }
+
+    if (isSupabaseMode) {
+      if (!canOperateSupabase) {
+        setIssueError('Account verification pending: NGO verification is required.');
+        return;
+      }
+      const target = discrepancyDonation;
+      setIsSubmittingIssue(true);
+      try {
+        const provider = await getBackendProviderAsync();
+        const parsedWeight =
+          issueWeightInput.trim() !== '' && !Number.isNaN(Number(issueWeightInput))
+            ? Number(issueWeightInput)
+            : undefined;
+        const res = await provider.deliveries.reportDiscrepancy(target.id, ngoId, 'ngo', {
+          reportedAt: new Date().toISOString(),
+          reportedByRole: 'ngo',
+          reporterName: receivingSupervisorInput || user?.fullName || ngoName,
+          issueType: issueTypeInput,
+          details: issueDetailsInput.trim(),
+          actualWeightReceivedKg: parsedWeight,
+        });
+        if (res.success) {
+          setDiscrepancyDonation(null);
+          setIssueError(null);
+          onShowToast('Issue report recorded in the audit log.', 'warning');
+          triggerRemoteReload(false);
+        } else {
+          setIssueError(res.error || 'Failed to submit issue report.');
+          triggerRemoteReload(false);
+        }
+      } catch (err) {
+        setIssueError(
+          err instanceof Error ? err.message : 'Unable to reach FoodBridge servers to report issue.'
+        );
+      } finally {
+        setIsSubmittingIssue(false);
+      }
+      return;
+    }
 
     const res = volunteerService.reportDiscrepancy(
       discrepancyDonation.id,
@@ -447,42 +945,56 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
       }
     );
 
-    setDiscrepancyDonation(null);
-
     if (res.success) {
+      setDiscrepancyDonation(null);
       onShowToast('Issue report recorded in the audit log.', 'warning');
     } else {
+      setIssueError(res.error || 'Failed to submit report.');
       onShowToast(res.error || 'Failed to submit report.', 'error');
     }
   };
 
   // Separate Food Demand Request Submission (using existing NgoDemandRequest model)
   const handleOpenRequestFoodModal = () => {
-    if (isSupabaseMode) {
+    if (isSupabaseMode && !canOperateSupabase) {
       onShowToast(
-        'Food request submissions are disabled in Phase 9C until live NGO demand tables are connected.',
-        'info'
+        'Account verification pending: Administrator verification is required before posting food requests.',
+        'error'
       );
       return;
     }
+    const todayStr = getLocalTodayYmd();
+    demandClientRequestIdRef.current = nextDemandRequestId();
     setRequestCategory('prepared_meals');
     setRequestDailyKg('');
     setRequestUrgency('');
+    setRequestRequiredDate(todayStr);
     setRequestNotes('');
     setRequestFormError(null);
     setShowRequestFoodModal(true);
   };
 
-  const handleCreateDemandRequest = (e: React.FormEvent) => {
+  const handleCreateDemandRequest = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingDemand) return;
+
     const qtyNum = Number(requestDailyKg);
-    if (!requestDailyKg.trim() || isNaN(qtyNum) || qtyNum <= 0) {
-      setRequestFormError('Enter a daily food quantity greater than 0 kg.');
+    if (!requestDailyKg.trim() || isNaN(qtyNum) || qtyNum <= 0 || qtyNum > 1000) {
+      setRequestFormError('Enter a daily food quantity between 0.01 and 1000 kg.');
       return;
     }
     if (!requestUrgency) {
       setRequestFormError('Select an urgency level for this request.');
       return;
+    }
+    if (!requestRequiredDate || requestRequiredDate < getLocalTodayYmd()) {
+      setRequestFormError('Required by date cannot be in the past.');
+      return;
+    }
+
+    const requiredByIso = new Date(`${requestRequiredDate}T23:59:59`).toISOString();
+    if (!demandClientRequestIdRef.current) {
+      demandClientRequestIdRef.current = nextDemandRequestId();
     }
 
     const newDemand: NgoDemandRequest = {
@@ -493,14 +1005,49 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
       category: requestCategory,
       requestedDailyKg: qtyNum,
       servingsTarget: Math.round(qtyNum / 0.35),
-      requiredByDate: new Date().toISOString(),
+      requiredByDate: requiredByIso,
       urgency: requestUrgency,
       status: 'active',
       fulfilledKg: 0,
       notes: requestNotes.trim() || 'Daily meal service requirement',
+      clientRequestId: demandClientRequestIdRef.current,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
+
+    if (isSupabaseMode) {
+      if (!canOperateSupabase) {
+        setRequestFormError('Account verification pending: NGO verification is required.');
+        return;
+      }
+      setIsSubmittingDemand(true);
+      setRequestFormError(null);
+      try {
+        const provider = await getBackendProviderAsync();
+        const res = await provider.demands.createAuthorized(newDemand, {
+          id: ngoId,
+          role: user?.role || 'public',
+        });
+        if (!res.success) {
+          setRequestFormError(res.error || 'Unable to save food request.');
+          return;
+        }
+        demandClientRequestIdRef.current = '';
+        setShowRequestFoodModal(false);
+        setRequestDailyKg('');
+        setRequestUrgency('');
+        setRequestNotes('');
+        setRequestFormError(null);
+        onShowToast('Food request posted to Supply & Demand.', 'success');
+      } catch (err) {
+        setRequestFormError(
+          err instanceof Error ? err.message : 'Unable to save food request to FoodBridge servers.'
+        );
+      } finally {
+        setIsSubmittingDemand(false);
+      }
+      return;
+    }
 
     const res = demandRepository.createAuthorized(newDemand, {
       id: ngoId,
@@ -542,6 +1089,48 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
     );
   }
 
+  const renderSupabaseStatePanel = () => {
+    if (!isSupabaseMode) return null;
+    if (loadingDonations) {
+      return (
+        <div
+          role="status"
+          aria-live="polite"
+          className="bg-white border border-[#E2DFD2] rounded-xl p-8 flex flex-col items-center justify-center gap-3"
+        >
+          <div className="w-7 h-7 border-2 border-[#183D2B]/20 border-t-[#183D2B] rounded-full animate-spin" />
+          <p className="text-sm text-[#50544C]">Loading your organization&apos;s food records...</p>
+        </div>
+      );
+    }
+    if (loadError) {
+      return (
+        <div
+          role="alert"
+          className="bg-white border border-red-200 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+        >
+          <div className="flex items-start gap-3">
+            <AlertCircle className="w-5 h-5 text-red-700 shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="space-y-1">
+              <p className="text-sm font-semibold text-red-900">Unable to load NGO records</p>
+              <p className="text-xs text-red-800">{loadError}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => triggerRemoteReload(true)}
+            className="min-h-[40px] px-4 py-2 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] rounded-lg shrink-0 cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      );
+    }
+    return null;
+  };
+
+  const supabaseBlock = renderSupabaseStatePanel();
+
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
       {/* ============================================================
@@ -571,7 +1160,11 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
             </button>
           </div>
 
-          {/* 3 Compact Statistics (No Double Counting) */}
+          {supabaseBlock ? (
+            supabaseBlock
+          ) : (
+            <>
+              {/* 3 Compact Statistics (No Double Counting) */}
           <section aria-label="NGO summary statistics" className="space-y-2.5">
             <div className="bg-white border border-[#E2DFD2] rounded-xl grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[#E2DFD2]">
               <div className="p-5 space-y-1">
@@ -683,7 +1276,7 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
 
                       <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                         <StatusBadge status={claim.status} />
-                        {canConfirmReceipt ? (
+                        {canConfirmReceipt && canOperateSupabase ? (
                           <button
                             type="button"
                             onClick={() => handleOpenConfirmReceipt(claim)}
@@ -759,9 +1352,15 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
                         <button
                           type="button"
                           onClick={() => handleInitiateReservation(lot)}
-                          className="min-h-[38px] px-3.5 py-1.5 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] rounded-lg cursor-pointer"
+                          disabled={!canOperateSupabase || lockingDonationId === lot.id}
+                          title={
+                            !canOperateSupabase
+                              ? 'Administrator verification is required before reserving food'
+                              : undefined
+                          }
+                          className="min-h-[38px] px-3.5 py-1.5 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] rounded-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                         >
-                          Reserve Food
+                          {lockingDonationId === lot.id ? 'Holding...' : 'Reserve Food'}
                         </button>
                       </div>
                     </div>
@@ -770,6 +1369,8 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
               </div>
             )}
           </section>
+            </>
+          )}
         </div>
       )}
 
@@ -791,8 +1392,12 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
             <button
               type="button"
               onClick={handleOpenRequestFoodModal}
-              disabled={isSupabaseMode}
-              title={isSupabaseMode ? 'Disabled until live operational backend is connected' : undefined}
+              disabled={!canOperateSupabase}
+              title={
+                !canOperateSupabase
+                  ? 'Administrator verification is required before posting food requests'
+                  : undefined
+              }
               className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold text-[#183D2B] bg-white border border-[#E2DFD2] hover:bg-[#E8EDE2] transition-colors rounded-lg min-h-[44px] shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Plus className="w-4 h-4" aria-hidden="true" />
@@ -800,7 +1405,11 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
             </button>
           </div>
 
-          {/* Primary Filters + Accessible More Filters Toggle */}
+          {supabaseBlock ? (
+            supabaseBlock
+          ) : (
+            <>
+              {/* Primary Filters + Accessible More Filters Toggle */}
           <div className="bg-white p-4 rounded-xl border border-[#E2DFD2] space-y-3 text-xs">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2.5">
@@ -1083,13 +1692,19 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
 
                         <button
                           type="button"
+                          disabled={!canOperateSupabase || lockingDonationId === donation.id}
+                          title={
+                            !canOperateSupabase
+                              ? 'Administrator verification is required before reserving food'
+                              : undefined
+                          }
                           onClick={(e) => {
                             e.stopPropagation();
                             handleInitiateReservation(donation);
                           }}
-                          className="min-h-[44px] sm:min-h-[38px] px-4 py-2 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded-lg cursor-pointer"
+                          className="min-h-[44px] sm:min-h-[38px] px-4 py-2 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                         >
-                          Reserve Food
+                          {lockingDonationId === donation.id ? 'Holding...' : 'Reserve Food'}
                         </button>
                       </div>
                     </div>
@@ -1120,6 +1735,8 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
               </p>
             </div>
           </div>
+            </>
+          )}
         </div>
       )}
 
@@ -1179,7 +1796,9 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
             </button>
           </div>
 
-          {filteredClaims.length === 0 ? (
+          {supabaseBlock ? (
+            supabaseBlock
+          ) : filteredClaims.length === 0 ? (
             <EmptyState
               variant="ngo-reservations"
               compact
@@ -1296,23 +1915,25 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
                           <span>Safety Audit</span>
                         </button>
 
-                        {canRelease && (
+                        {canRelease && canOperateSupabase && (
                           <button
                             type="button"
+                            disabled={releasingDonationId === claim.id}
                             onClick={() => handleReleaseReservation(claim.id)}
-                            className="min-h-[38px] px-3 py-1.5 text-xs font-semibold text-[#C77A54] hover:underline cursor-pointer"
+                            className="min-h-[38px] px-3 py-1.5 text-xs font-semibold text-[#C77A54] hover:underline cursor-pointer disabled:opacity-50"
                           >
-                            Release Reservation
+                            {releasingDonationId === claim.id ? 'Releasing...' : 'Release Reservation'}
                           </button>
                         )}
 
-                        {canReportIssue && (
+                        {canReportIssue && canOperateSupabase && (
                           <button
                             type="button"
                             onClick={() => {
                               setDiscrepancyDonation(claim);
                               setIssueDetailsInput('');
                               setIssueWeightInput('');
+                              setIssueError(null);
                             }}
                             className="min-h-[38px] px-3 py-1.5 text-xs font-semibold text-[#C77A54] hover:underline inline-flex items-center gap-1 cursor-pointer"
                           >
@@ -1322,7 +1943,7 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
                         )}
                       </div>
 
-                      {canConfirmReceipt && (
+                      {canConfirmReceipt && canOperateSupabase && (
                         <button
                           type="button"
                           onClick={() => handleOpenConfirmReceipt(claim)}
@@ -1355,7 +1976,10 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
             </p>
           </div>
 
-          <div className="bg-white rounded-xl border border-[#E2DFD2] overflow-hidden">
+          {supabaseBlock ? (
+            supabaseBlock
+          ) : (
+            <div className="bg-white rounded-xl border border-[#E2DFD2] overflow-hidden">
             {completedHistory.length === 0 ? (
               <EmptyState
                 variant="donor-history"
@@ -1460,7 +2084,8 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
                 </div>
               </>
             )}
-          </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1653,10 +2278,11 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
                 {inspectDonation.status === 'available' && (
                   <button
                     type="button"
+                    disabled={!canOperateSupabase || lockingDonationId === inspectDonation.id}
                     onClick={() => handleInitiateReservation(inspectDonation)}
-                    className="min-h-[44px] sm:min-h-[38px] px-4 py-2 text-xs font-semibold text-white bg-[#183D2B] rounded-lg hover:bg-[#254F38] cursor-pointer"
+                    className="min-h-[44px] sm:min-h-[38px] px-4 py-2 text-xs font-semibold text-white bg-[#183D2B] rounded-lg hover:bg-[#254F38] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    Reserve Food
+                    {lockingDonationId === inspectDonation.id ? 'Holding...' : 'Reserve Food'}
                   </button>
                 )}
                 <button
@@ -1724,11 +2350,18 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
               </p>
             </div>
 
+            {confirmError && (
+              <div role="alert" className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-900">
+                {confirmError}
+              </div>
+            )}
+
             <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-2">
               <button
                 type="button"
+                disabled={confirmLocking}
                 onClick={handleCancelReservationDialog}
-                className="min-h-[44px] sm:min-h-[38px] px-4 py-2 text-xs font-semibold text-[#50544C] hover:text-[#252923] rounded-lg flex items-center justify-center cursor-pointer"
+                className="min-h-[44px] sm:min-h-[38px] px-4 py-2 text-xs font-semibold text-[#50544C] hover:text-[#252923] rounded-lg flex items-center justify-center cursor-pointer disabled:opacity-50"
               >
                 Release Hold
               </button>
@@ -1780,6 +2413,30 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
             </p>
 
             <form onSubmit={handleSubmitConfirmReceipt} className="space-y-4 text-xs">
+              {receiptError && (
+                <div role="alert" className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-900 space-y-2">
+                  <p>{receiptError}</p>
+                  {receiptError.includes('Report Issue') && confirmReceiptDonation && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = confirmReceiptDonation;
+                        const weight = receivedKgInput;
+                        setConfirmReceiptDonation(null);
+                        setReceiptError(null);
+                        setDiscrepancyDonation(target);
+                        setIssueTypeInput('quantity_mismatch');
+                        setIssueDetailsInput('');
+                        setIssueWeightInput(weight);
+                        setIssueError(null);
+                      }}
+                      className="inline-flex items-center gap-1 font-semibold underline text-[#8C3B2B] hover:text-[#183D2B] cursor-pointer"
+                    >
+                      Report Quantity Issue Instead
+                    </button>
+                  )}
+                </div>
+              )}
               <div>
                 <label className="block font-semibold text-[#252923] mb-1">
                   Received Weight (kg) *
@@ -1787,7 +2444,9 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
                 <input
                   type="number"
                   required
-                  step="0.1"
+                  min="0.01"
+                  max="1000"
+                  step="0.01"
                   value={receivedKgInput}
                   onChange={(e) => setReceivedKgInput(e.target.value)}
                   className="w-full px-3 py-2.5 sm:py-2 bg-white border border-[#E2DFD2] rounded-lg font-mono font-bold text-base sm:text-sm"
@@ -1828,16 +2487,18 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
               <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-2 border-t border-[#E2DFD2]">
                 <button
                   type="button"
+                  disabled={isSubmittingReceipt}
                   onClick={() => setConfirmReceiptDonation(null)}
-                  className="min-h-[44px] sm:min-h-[38px] px-4 py-2 font-semibold text-[#50544C] hover:text-[#252923] rounded-lg flex items-center justify-center cursor-pointer"
+                  className="min-h-[44px] sm:min-h-[38px] px-4 py-2 font-semibold text-[#50544C] hover:text-[#252923] rounded-lg flex items-center justify-center cursor-pointer disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="min-h-[44px] sm:min-h-[38px] px-5 py-2 font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] rounded-lg cursor-pointer flex items-center justify-center"
+                  disabled={isSubmittingReceipt}
+                  className="min-h-[44px] sm:min-h-[38px] px-5 py-2 font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] rounded-lg cursor-pointer flex items-center justify-center disabled:opacity-60"
                 >
-                  Confirm &amp; Generate Receipt
+                  {isSubmittingReceipt ? 'Confirming...' : 'Confirm & Generate Receipt'}
                 </button>
               </div>
             </form>
@@ -1871,6 +2532,11 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
             </div>
 
             <form onSubmit={handleSubmitDiscrepancy} className="space-y-4 text-xs">
+              {issueError && (
+                <div role="alert" className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-900">
+                  {issueError}
+                </div>
+              )}
               <div>
                 <label className="block font-semibold text-[#252923] mb-1">
                   Issue Type *
@@ -1894,7 +2560,9 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
                 </label>
                 <input
                   type="number"
-                  step="0.1"
+                  min="0.01"
+                  max="1000"
+                  step="0.01"
                   value={issueWeightInput}
                   onChange={(e) => setIssueWeightInput(e.target.value)}
                   placeholder="e.g. 18.5"
@@ -1919,16 +2587,18 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
               <div className="flex flex-col-reverse sm:flex-row justify-end gap-2 pt-2 border-t border-[#E2DFD2]">
                 <button
                   type="button"
+                  disabled={isSubmittingIssue}
                   onClick={() => setDiscrepancyDonation(null)}
-                  className="min-h-[44px] sm:min-h-[38px] px-4 py-2 font-semibold text-[#50544C] hover:text-[#252923] rounded-lg flex items-center justify-center cursor-pointer"
+                  className="min-h-[44px] sm:min-h-[38px] px-4 py-2 font-semibold text-[#50544C] hover:text-[#252923] rounded-lg flex items-center justify-center cursor-pointer disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="min-h-[44px] sm:min-h-[38px] px-5 py-2 font-semibold text-white bg-[#C77A54] hover:bg-[#b56a45] rounded-lg cursor-pointer flex items-center justify-center"
+                  disabled={isSubmittingIssue}
+                  className="min-h-[44px] sm:min-h-[38px] px-5 py-2 font-semibold text-white bg-[#C77A54] hover:bg-[#b56a45] rounded-lg cursor-pointer flex items-center justify-center disabled:opacity-60"
                 >
-                  Submit Issue Report
+                  {isSubmittingIssue ? 'Submitting...' : 'Submit Issue Report'}
                 </button>
               </div>
             </form>
@@ -1998,9 +2668,9 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
                 </label>
                 <input
                   type="number"
-                  min="1"
-                  max="500"
-                  step="1"
+                  min="0.01"
+                  max="1000"
+                  step="0.01"
                   placeholder="Enter daily weight in kg"
                   value={requestDailyKg}
                   onChange={(e) => {
@@ -2036,6 +2706,20 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
               </div>
 
               <div>
+                <label htmlFor="ngo-request-required-date" className="block font-semibold text-[#252923] mb-1">
+                  Required By Date *
+                </label>
+                <input
+                  id="ngo-request-required-date"
+                  type="date"
+                  required
+                  value={requestRequiredDate}
+                  onChange={(e) => setRequestRequiredDate(e.target.value)}
+                  className="w-full px-3 py-2 text-base sm:text-xs bg-[#F7F6F0] border border-[#E2DFD2] rounded-lg"
+                />
+              </div>
+
+              <div>
                 <label className="block font-semibold text-[#252923] mb-1">
                   Notes (Optional)
                 </label>
@@ -2052,16 +2736,18 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
             <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 pt-2 border-t border-[#E2DFD2]">
               <button
                 type="button"
+                disabled={isSubmittingDemand}
                 onClick={() => setShowRequestFoodModal(false)}
-                className="min-h-[44px] sm:min-h-[38px] px-4 py-2 text-xs font-semibold text-[#50544C] hover:text-[#252923] rounded-lg flex items-center justify-center cursor-pointer"
+                className="min-h-[44px] sm:min-h-[38px] px-4 py-2 text-xs font-semibold text-[#50544C] hover:text-[#252923] rounded-lg flex items-center justify-center cursor-pointer disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="min-h-[44px] sm:min-h-[38px] px-5 py-2 text-xs font-semibold text-white bg-[#183D2B] rounded-lg hover:bg-[#254F38] cursor-pointer flex items-center justify-center"
+                disabled={isSubmittingDemand}
+                className="min-h-[44px] sm:min-h-[38px] px-5 py-2 text-xs font-semibold text-white bg-[#183D2B] rounded-lg hover:bg-[#254F38] cursor-pointer flex items-center justify-center disabled:opacity-60"
               >
-                Post Request
+                {isSubmittingDemand ? 'Posting...' : 'Post Request'}
               </button>
             </div>
           </form>

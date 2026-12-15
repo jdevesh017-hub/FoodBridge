@@ -360,8 +360,16 @@ export class LocalStorageDeliveryRepository implements IDeliveryRepository {
       };
     }
 
-    const pickupWeight = item.quantity.pickupConfirmedKg || item.quantity.donorEstimatedKg;
-    const discrepancyKg = Math.round((params.receivedKg - pickupWeight) * 10) / 10;
+    const pickupWeight = item.quantity.pickupConfirmedKg || item.quantity.measuredKg || item.quantity.donorEstimatedKg;
+    const minReasonable = Math.max(0.01, Math.round(pickupWeight * 0.5 * 100) / 100);
+    const maxReasonable = Math.min(1000, Math.round((pickupWeight * 1.25 + 0.5) * 100) / 100);
+    if (params.receivedKg < minReasonable || params.receivedKg > maxReasonable) {
+      return {
+        success: false,
+        error: `Received weight (${params.receivedKg} kg) differs significantly from expected weight (${pickupWeight} kg). Verify the reading or use Report Issue for quantity discrepancies.`,
+      };
+    }
+    const discrepancyKg = Math.round((params.receivedKg - pickupWeight) * 100) / 100;
 
     item.status = 'delivered';
     item.quantity.deliveredKg = params.receivedKg;

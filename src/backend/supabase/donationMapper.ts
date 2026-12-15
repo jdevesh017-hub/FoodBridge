@@ -5,6 +5,7 @@ import {
   FoodDonation,
   FoodSafetyAssessment,
   FoodSafetyHistoryRecord,
+  NgoDemandRequest,
   PackagingCondition,
   SafetyAssessmentOutcome,
   SafetyComplianceStatus,
@@ -136,7 +137,7 @@ export function mapSupabaseDonationRow(row: Record<string, any>): FoodDonation {
   const effectiveAssignment =
     status === 'available' || status === 'reserved' || status === 'volunteer_cancelled'
       ? null
-      : assignmentRows.find((a) => a.status === 'active') ||
+      : assignmentRows.find((a) => a.status === 'active' || a.status === 'disputed') ||
         assignmentRows
           .filter((a) => a.status === 'completed')
           .sort(
@@ -181,6 +182,7 @@ export function mapSupabaseDonationRow(row: Record<string, any>): FoodDonation {
     ngoLng: toNum(effectiveReservation?.ngo_lng),
     assignedVolunteerId: effectiveAssignment?.volunteer_id,
     assignedVolunteerName: effectiveAssignment?.volunteer_name_snapshot,
+    volunteerPhone: effectiveAssignment?.volunteer_phone_snapshot ?? undefined,
     discrepancyReport: discrepancyRow
       ? {
           reportedAt: discrepancyRow.reported_at,
@@ -212,5 +214,24 @@ export function mapSupabaseDonationRow(row: Record<string, any>): FoodDonation {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     photoUrl: row.photo_url ?? undefined,
+  };
+}
+
+export function mapSupabaseDemandRow(row: Record<string, unknown>): NgoDemandRequest {
+  return {
+    id: String(row.id || ''),
+    origin: row.origin === 'curated_demo' ? 'curated_demo' : 'user_created',
+    ngoId: String(row.ngo_id || ''),
+    ngoName: String(row.ngo_name_snapshot || ''),
+    category: row.category as FoodCategory,
+    requestedDailyKg: toNum(row.requested_daily_kg) ?? 0,
+    servingsTarget: Number(row.servings_target ?? 0),
+    requiredByDate: String(row.required_by_date || row.created_at || ''),
+    urgency: (row.urgency as NgoDemandRequest['urgency']) || 'normal',
+    status: (row.status as NgoDemandRequest['status']) || 'active',
+    fulfilledKg: toNum(row.fulfilled_kg) ?? 0,
+    notes: row.notes ? String(row.notes) : undefined,
+    createdAt: String(row.created_at || ''),
+    updatedAt: String(row.updated_at || row.created_at || ''),
   };
 }

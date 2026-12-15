@@ -4,7 +4,6 @@ import {
   DiscrepancyReport,
   FoodDonation,
   ImpactStatistics,
-  NgoDemandRequest,
   UserProfile,
 } from '../../types';
 import { BackendOperationError, SupabasePublicConfig } from '../config';
@@ -25,13 +24,14 @@ import {
   UpdateDonationInput,
 } from '../types';
 import { createFoodBridgeSupabaseClient } from './supabaseClient';
-import { mapSupabaseDonationRow } from './donationMapper';
+import { mapSupabaseDemandRow, mapSupabaseDonationRow } from './donationMapper';
 
 interface RpcOutcome {
   success?: boolean;
   error?: string;
   donation_id?: string;
   idempotent_replay?: boolean;
+  expires_at?: string;
 }
 
 const DONATION_EMBEDDED_SELECT =
@@ -639,7 +639,11 @@ export class SupabaseBackendProvider implements IBackendProvider {
       });
       throwIfSupabaseError(error, 'Failed to acquire reservation hold');
       const res = (data || {}) as RpcOutcome;
-      return { success: Boolean(res.success), error: res.error };
+      return {
+        success: Boolean(res.success),
+        lockExpiresAt: res.expires_at,
+        error: res.error,
+      };
     },
 
     releaseLock: async (donationId) => {
@@ -657,7 +661,11 @@ export class SupabaseBackendProvider implements IBackendProvider {
       });
       throwIfSupabaseError(error, 'Failed to confirm reservation');
       const res = (data || {}) as RpcOutcome;
-      return { success: Boolean(res.success), error: res.error };
+      if (!res.success) {
+        return { success: false, error: res.error };
+      }
+      const donation = (await this.donations.findById(donationId)) ?? undefined;
+      return { success: true, donation, idempotentReplay: Boolean(res.idempotent_replay) };
     },
 
     releaseReservation: async (donationId, _ngoId, _ngoName, reason) => {
@@ -753,7 +761,11 @@ export class SupabaseBackendProvider implements IBackendProvider {
       });
       throwIfSupabaseError(error, 'Failed to confirm NGO receipt');
       const res = (data || {}) as RpcOutcome;
-      return { success: Boolean(res.success), error: res.error };
+      if (!res.success) {
+        return { success: false, error: res.error };
+      }
+      const donation = (await this.donations.findById(donationId)) ?? undefined;
+      return { success: true, donation };
     },
 
     reportPickupFailure: async (donationId, _volunteerId, _volunteerName, reason, details) => {
@@ -798,50 +810,52 @@ export class SupabaseBackendProvider implements IBackendProvider {
         .eq('ngo_id', ngoId)
         .order('created_at', { ascending: false });
       throwIfSupabaseError(error, 'Failed to query NGO demand requests');
-      return (data || []) as unknown as NgoDemandRequest[];
+      return (data || []).map((row) => mapSupabaseDemandRow(row as Record<string, unknown>));
     },
 
     createAuthorized: async (demand) => {
-      const { data, error } = await this.client
-        .from('ngo_demand_requests')
-        .insert({
-          ngo_id: demand.ngoId,
-          ngo_name_snapshot: demand.ngoName,
-          category: demand.category,
-          requested_daily_kg: demand.requestedDailyKg,
-          servings_target: demand.servingsTarget,
-          required_by_date: demand.requiredByDate,
-          urgency: demand.urgency,
-          status: 'active',
-          notes: demand.notes ?? null,
-        })
-        .select()
-        .single();
-      if (error) {
-        return { success: false, error: error.message };
+      const { data, error } = await this.client.rpc('create_ngo_demand_request', {
+        p_category: demand.category,
+        p_requested_daily_kg: demand.requestedDailyKg,
+        p_servings_target: demand.servingsTarget,
+        p_required_by_date: demand.requiredByDate,
+        p_urgency: demand.urgency,
+        p_notes: demand.notes ?? null,
+        p_client_request_id: demand.clientRequestId ?? null,
+      });
+      throwIfSupabaseError(error, 'Failed to create NGO demand request');
+      const res = (data || {}) as RpcOutcome & { demand?: Record<string, unknown> };
+      if (!res.success) {
+        return { success: false, error: res.error };
       }
-      return { success: true, demand: data as unknown as NgoDemandRequest };
+      return {
+        success: true,
+        idempotentReplay: Boolean(res.idempotent_replay),
+        demand: res.demand ? mapSupabaseDemandRow(res.demand) : undefined,
+      };
     },
 
     updateAuthorized: async (id, updates) => {
+      const patch: Record<string, unknown> = {};
+      if (updates.category !== undefined) patch.category = updates.category;
+      if (updates.requestedDailyKg !== undefined) patch.requested_daily_kg = updates.requestedDailyKg;
+      if (updates.servingsTarget !== undefined) patch.servings_target = updates.servingsTarget;
+      if (updates.urgency !== undefined) patch.urgency = updates.urgency;
+      if (updates.notes !== undefined) patch.notes = updates.notes;
+      if (updates.requiredByDate !== undefined) patch.required_by_date = updates.requiredByDate;
+
       const { data, error } = await this.client
         .from('ngo_demand_requests')
-        .update({
-          category: updates.category,
-          requested_daily_kg: updates.requestedDailyKg,
-          servings_target: updates.servingsTarget,
-          urgency: updates.urgency,
-          notes: updates.notes,
-          required_by_date: updates.requiredByDate,
-          status: updates.status,
-        })
+        .update(patch)
         .eq('id', id)
         .select()
         .maybeSingle();
       if (error) {
         return { success: false, error: error.message };
       }
-      return data ? { success: true, demand: data as unknown as NgoDemandRequest } : { success: false, error: 'Food request not found.' };
+      return data
+        ? { success: true, demand: mapSupabaseDemandRow(data as Record<string, unknown>) }
+        : { success: false, error: 'Food request not found.' };
     },
 
     cancelAuthorized: async (id) => {
@@ -854,7 +868,9 @@ export class SupabaseBackendProvider implements IBackendProvider {
       if (error) {
         return { success: false, error: error.message };
       }
-      return data ? { success: true, demand: data as unknown as NgoDemandRequest } : { success: false, error: 'Food request not found.' };
+      return data
+        ? { success: true, demand: mapSupabaseDemandRow(data as Record<string, unknown>) }
+        : { success: false, error: 'Food request not found.' };
     },
   };
 

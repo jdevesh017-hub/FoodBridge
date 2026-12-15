@@ -207,6 +207,7 @@ export default function App() {
   const [registerInitialRole, setRegisterInitialRole] = useState<RegistrableRole | null>(null);
   const [hasUnsavedDonationChanges, setHasUnsavedDonationChanges] = useState(false);
   const [supabaseDonorActiveCount, setSupabaseDonorActiveCount] = useState(0);
+  const [supabaseNgoActiveCount, setSupabaseNgoActiveCount] = useState(0);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const showToast = useCallback(
@@ -241,6 +242,8 @@ export default function App() {
         setSession({ role: 'public', profile: null, isDemoMode: false });
         setOnboardingUser(null);
         setHasUnsavedDonationChanges(false);
+        setSupabaseDonorActiveCount(0);
+        setSupabaseNgoActiveCount(0);
         setAuthBanner({
           type: 'warning',
           message: 'Your session has expired. Please sign in again.',
@@ -342,6 +345,7 @@ export default function App() {
                 setAuditingDonation(null);
                 setHasUnsavedDonationChanges(false);
                 setSupabaseDonorActiveCount(0);
+                setSupabaseNgoActiveCount(0);
                 setCurrentView((prev) => {
                   if (isProtectedRoleView(prev) || prev === 'reset_password') {
                     syncHashForView('landing', true);
@@ -714,8 +718,11 @@ export default function App() {
       : []),
   ];
 
-  const ngoActiveClaimsCount =
-    !isSupabaseMode && isNgoWorkspace && session.profile?.id
+  const ngoActiveClaimsCount = isSupabaseMode
+    ? isNgoWorkspace
+      ? supabaseNgoActiveCount
+      : 0
+    : isNgoWorkspace && session.profile?.id
       ? donationService
           .getAllDonations()
           .filter(
@@ -767,7 +774,14 @@ export default function App() {
   const renderSupabaseStatusBanner = () => {
     if (!isSupabaseMode || !session.profile || currentView === 'account_status') return null;
     const isVerified = session.profile.verified;
-    if (isVerified && isDonorView(currentView)) return null;
+    if (
+      isVerified &&
+      (isDonorView(currentView) ||
+        isNgoView(currentView) ||
+        (session.role === 'ngo' && currentView === 'intelligence'))
+    ) {
+      return null;
+    }
 
     return (
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-5">
@@ -920,6 +934,7 @@ export default function App() {
               onViewSafetyAudit={(donation) => setAuditingDonation(donation)}
               onShowToast={showToast}
               onNavigate={handleNavigate}
+              onActiveCountChange={isSupabaseMode ? setSupabaseNgoActiveCount : undefined}
             />
           </>
         )}

@@ -302,6 +302,7 @@ export interface NgoDemandRequest {
   status: 'active' | 'partially_fulfilled' | 'fulfilled' | 'cancelled' | 'expired';
   fulfilledKg: number;
   notes?: string;
+  clientRequestId?: string;
   createdAt: string;
   updatedAt?: string;
 }

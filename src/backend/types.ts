@@ -147,12 +147,12 @@ export interface IAsyncReservationRepository {
     donationId: string,
     ngoId: string,
     leaseSeconds?: number
-  ): Promise<{ success: boolean; error?: string }>;
+  ): Promise<{ success: boolean; lockExpiresAt?: string; error?: string }>;
   releaseLock(donationId: string, ngoId: string): Promise<{ success: boolean; error?: string }>;
   confirmReservation(
     donationId: string,
     ngo: { id: string; name: string; address: string; lat: number; lng: number }
-  ): Promise<{ success: boolean; donation?: FoodDonation; error?: string }>;
+  ): Promise<{ success: boolean; donation?: FoodDonation; idempotentReplay?: boolean; error?: string }>;
   releaseReservation(
     donationId: string,
     ngoId: string,
@@ -226,13 +226,13 @@ export interface IAsyncDemandRepository {
   createAuthorized(
     demand: NgoDemandRequest,
     actor: { id: string; role: UserRole }
-  ): Promise<{ success: boolean; demand?: NgoDemandRequest; error?: string }>;
+  ): Promise<{ success: boolean; demand?: NgoDemandRequest; idempotentReplay?: boolean; error?: string }>;
   updateAuthorized(
     id: string,
     updates: Partial<
       Pick<
         NgoDemandRequest,
-        'category' | 'requestedDailyKg' | 'servingsTarget' | 'urgency' | 'notes' | 'requiredByDate' | 'status'
+        'category' | 'requestedDailyKg' | 'servingsTarget' | 'urgency' | 'notes' | 'requiredByDate'
       >
     >,
     actor: { id: string; role: UserRole }
