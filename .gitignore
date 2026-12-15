@@ -7,5 +7,6 @@ coverage/
 .env*
 .env.local
 !.env.example
+!.env.staging.example
 supabase/.temp/
 supabase/.branches/

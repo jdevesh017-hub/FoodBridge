@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { donationService } from '../../services/donationService';
 import { volunteerService, calculateDistanceKm } from '../../services/volunteerService';
 import { demandRepository, reservationRepository } from '../../repositories';
+import { resolveBackendMode } from '../../backend/config';
 import { FoodCategory, FoodDonation, NgoDemandRequest, UserProfile } from '../../types';
 import { StatusBadge } from '../common/StatusBadge';
 import { AccessibleModal } from '../common/AccessibleModal';
@@ -238,7 +239,8 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
     minQuantityKg > 0 ||
     pickupDeadlineHours < 24;
 
-  const allDonations = donationService.getAllDonations();
+  const isSupabaseMode = resolveBackendMode() === 'supabase';
+  const allDonations = isSupabaseMode ? [] : donationService.getAllDonations();
 
   const getApproxDistanceKm = (d: FoodDonation): number | null => {
     if (
@@ -456,6 +458,13 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
 
   // Separate Food Demand Request Submission (using existing NgoDemandRequest model)
   const handleOpenRequestFoodModal = () => {
+    if (isSupabaseMode) {
+      onShowToast(
+        'Food request submissions are disabled in Phase 9C until live NGO demand tables are connected.',
+        'info'
+      );
+      return;
+    }
     setRequestCategory('prepared_meals');
     setRequestDailyKg('');
     setRequestUrgency('');
@@ -782,7 +791,9 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
             <button
               type="button"
               onClick={handleOpenRequestFoodModal}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold text-[#183D2B] bg-white border border-[#E2DFD2] hover:bg-[#E8EDE2] transition-colors rounded-lg min-h-[44px] shrink-0 cursor-pointer"
+              disabled={isSupabaseMode}
+              title={isSupabaseMode ? 'Disabled until live operational backend is connected' : undefined}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold text-[#183D2B] bg-white border border-[#E2DFD2] hover:bg-[#E8EDE2] transition-colors rounded-lg min-h-[44px] shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Plus className="w-4 h-4" aria-hidden="true" />
               <span>Request Food</span>

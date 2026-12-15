@@ -12,6 +12,7 @@ import {
   MEAL_PORTION_KG,
 } from '../../services/analyticsService';
 import { demandRepository } from '../../repositories';
+import { resolveBackendMode } from '../../backend/config';
 import { storageAdapter } from '../../services/storageAdapter';
 import { AccessibleModal } from '../common/AccessibleModal';
 import { EmptyState } from '../common/EmptyState';
@@ -65,9 +66,11 @@ export const NgoSupplyDemandView: React.FC<NgoSupplyDemandViewProps> = ({
   const [requestNotes, setRequestNotes] = useState('');
   const [requestError, setRequestError] = useState<string | null>(null);
 
+  const isSupabaseMode = resolveBackendMode() === 'supabase';
   useEffect(() => {
+    if (isSupabaseMode) return;
     return storageAdapter.subscribe(() => setTick((t) => t + 1));
-  }, []);
+  }, [isSupabaseMode]);
 
   const authScope = analyticsService.resolveAuthorizedFilter('ngo', user, {
     origin: dataOrigin,
@@ -76,6 +79,36 @@ export const NgoSupplyDemandView: React.FC<NgoSupplyDemandViewProps> = ({
 
   if (!authScope.authorized) {
     return null;
+  }
+
+  if (isSupabaseMode) {
+    return (
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-[#E2DFD2]">
+          <div>
+            <h1 className="font-editorial text-2xl sm:text-3xl font-bold text-[#183D2B]">
+              Supply &amp; Demand
+            </h1>
+            <p className="text-sm text-[#50544C] mt-0.5">Manage your kitchen's food requirements.</p>
+          </div>
+          <button
+            type="button"
+            disabled
+            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-[#F7F6F0] bg-[#183D2B] rounded-lg min-h-[44px] shrink-0 opacity-50 cursor-not-allowed"
+          >
+            <Plus className="w-4 h-4" aria-hidden="true" />
+            <span>Request Food</span>
+          </button>
+        </div>
+
+        <EmptyState
+          variant="ngo-reservations"
+          compact
+          title="Demand management pending live operational sync"
+          description="Submitting or editing live shelter demand requests will be enabled once Phase 9D connects operational NGO tables. Local demo records are excluded in Supabase mode."
+        />
+      </div>
+    );
   }
 
   const ngoId = user.id;

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { volunteerService, calculateDistanceKm } from '../../services/volunteerService';
+import { resolveBackendMode } from '../../backend/config';
 import { userRepository } from '../../repositories';
 import { DonationStatus, FoodCategory, FoodDonation, UserProfile } from '../../types';
 import { StatusBadge } from '../common/StatusBadge';
@@ -271,19 +272,22 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
     onNavigate(viewMap[tab]);
   };
 
-  // Load volunteer data through existing service contract (re-evaluated per refreshTick)
+  const isSupabaseMode = resolveBackendMode() === 'supabase';
+  // Load volunteer data through existing service contract (re-evaluated per refreshTick); disabled in Supabase mode until Phase 9D
   void refreshTick;
-  const rawAvailableTasks = volunteerService.getAvailableTasks(
-    hasVolunteerLocation ? volunteerLat : undefined,
-    hasVolunteerLocation ? volunteerLng : undefined
-  );
+  const rawAvailableTasks = isSupabaseMode
+    ? []
+    : volunteerService.getAvailableTasks(
+        hasVolunteerLocation ? volunteerLat : undefined,
+        hasVolunteerLocation ? volunteerLng : undefined
+      );
   // Exclude stale reserved entries that already carry an assignedVolunteerId unless volunteer_cancelled
   const claimableAvailableTasks = rawAvailableTasks.filter(
     (t) => !t.assignedVolunteerId || t.status === 'volunteer_cancelled'
   );
 
-  const myAssignments = volunteerService.getMyAssignments(volunteerId);
-  const deliveryHistory = volunteerService.getMyDeliveryHistory(volunteerId);
+  const myAssignments = isSupabaseMode ? [] : volunteerService.getMyAssignments(volunteerId);
+  const deliveryHistory = isSupabaseMode ? [] : volunteerService.getMyDeliveryHistory(volunteerId);
 
   // Only count verified completed ('delivered') records as completed deliveries / food delivered
   const verifiedCompletedDeliveries = deliveryHistory.filter((d) => d.status === 'delivered');

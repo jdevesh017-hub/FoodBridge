@@ -8,7 +8,16 @@ import { SupabasePublicConfig } from '../config';
  */
 export function createFoodBridgeSupabaseClient(
   config: SupabasePublicConfig,
-  options?: { persistSession?: boolean; autoRefreshToken?: boolean; detectSessionInUrl?: boolean }
+  options?: {
+    persistSession?: boolean;
+    autoRefreshToken?: boolean;
+    detectSessionInUrl?: boolean;
+    storage?: {
+      getItem: (key: string) => string | null;
+      setItem: (key: string, value: string) => void;
+      removeItem: (key: string) => void;
+    };
+  }
 ): SupabaseClient {
   const isBrowser = typeof window !== 'undefined';
   return createClient(config.url, config.anonKey, {
@@ -17,6 +26,7 @@ export function createFoodBridgeSupabaseClient(
       autoRefreshToken: options?.autoRefreshToken ?? isBrowser,
       persistSession: options?.persistSession ?? isBrowser,
       detectSessionInUrl: options?.detectSessionInUrl ?? isBrowser,
+      ...(options?.storage ? { storage: options.storage } : {}),
     },
   });
 }

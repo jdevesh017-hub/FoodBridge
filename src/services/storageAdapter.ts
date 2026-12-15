@@ -8,6 +8,7 @@
  */
 
 import { FoodDonation, UserProfile, UserRole, NgoDemandRequest, AuditEvent } from '../types';
+import { resolveBackendMode } from '../backend/config';
 import { SEED_DONATIONS, SEED_USERS, SEED_DEMAND_REQUESTS } from './seedData';
 
 export const SCHEMA_VERSION = 2;
@@ -33,6 +34,9 @@ type StorageListener = () => void;
  */
 export function isDemoEnvironmentEnabled(): boolean {
   try {
+    if (resolveBackendMode() === 'supabase') {
+      return false;
+    }
     return Boolean(import.meta.env?.DEV || import.meta.env?.VITE_DEMO_MODE === 'true');
   } catch {
     return false;

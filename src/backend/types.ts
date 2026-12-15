@@ -38,14 +38,52 @@ export interface AuthSessionResult {
   success: boolean;
   user?: UserProfile | null;
   requiresEmailConfirmation?: boolean;
+  needsOnboarding?: boolean;
+  message?: string;
   error?: string;
 }
 
+export interface ResolvedAuthSession {
+  role: UserRole;
+  profile: UserProfile | null;
+  isDemoMode: boolean;
+  isAuthenticated?: boolean;
+  emailConfirmed?: boolean;
+  needsOnboarding?: boolean;
+  pendingEmail?: string;
+  authUserId?: string;
+  sessionExpired?: boolean;
+}
+
+export type AuthChangeEventType =
+  | 'SIGNED_IN'
+  | 'SIGNED_OUT'
+  | 'TOKEN_REFRESHED'
+  | 'PASSWORD_RECOVERY'
+  | 'USER_UPDATED'
+  | 'SESSION_EXPIRED';
+
 export interface IAsyncAuthGateway {
-  getCurrentSession(): Promise<{ role: UserRole; profile: UserProfile | null; isDemoMode: boolean }>;
-  signUp(input: AuthRegistrationInput): Promise<AuthSessionResult>;
+  getCurrentSession(): Promise<ResolvedAuthSession>;
+  refreshSessionProfile?(): Promise<ResolvedAuthSession>;
+  signUp(
+    input: AuthRegistrationInput,
+    options?: { emailRedirectTo?: string }
+  ): Promise<AuthSessionResult>;
   signInWithPassword(email: string, password: string): Promise<AuthSessionResult>;
   completeProfileOnboarding(input: Omit<AuthRegistrationInput, 'password'>): Promise<AuthSessionResult>;
+  resendConfirmationEmail?(
+    email: string,
+    emailRedirectTo?: string
+  ): Promise<{ success: boolean; error?: string }>;
+  requestPasswordReset?(
+    email: string,
+    redirectTo?: string
+  ): Promise<{ success: boolean; error?: string }>;
+  updatePassword?(newPassword: string): Promise<{ success: boolean; error?: string }>;
+  onAuthStateChange?(
+    listener: (event: AuthChangeEventType, session: ResolvedAuthSession) => void
+  ): () => void;
   signOut(): Promise<void>;
 }
 

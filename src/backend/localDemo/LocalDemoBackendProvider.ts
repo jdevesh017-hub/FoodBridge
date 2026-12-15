@@ -31,7 +31,24 @@ export class LocalDemoBackendProvider implements IBackendProvider {
   public readonly mode = 'local_demo' as const;
 
   public readonly auth: IAsyncAuthGateway = {
-    getCurrentSession: async () => authService.getCurrentSession(),
+    getCurrentSession: async () => {
+      const s = authService.getCurrentSession();
+      return {
+        ...s,
+        isAuthenticated: s.role !== 'public' && Boolean(s.profile),
+        emailConfirmed: Boolean(s.profile),
+        needsOnboarding: false,
+      };
+    },
+    refreshSessionProfile: async () => {
+      const s = authService.getCurrentSession();
+      return {
+        ...s,
+        isAuthenticated: s.role !== 'public' && Boolean(s.profile),
+        emailConfirmed: Boolean(s.profile),
+        needsOnboarding: false,
+      };
+    },
     signUp: async (input: AuthRegistrationInput) => {
       const res = authService.register({
         email: input.email,
@@ -68,6 +85,19 @@ export class LocalDemoBackendProvider implements IBackendProvider {
       });
       return { success: res.success, user: res.user ?? null, error: res.error };
     },
+    resendConfirmationEmail: async () => ({
+      success: false,
+      error: 'Email confirmation is only active in Supabase backend mode.',
+    }),
+    requestPasswordReset: async () => ({
+      success: false,
+      error: 'Password recovery is only active in Supabase backend mode.',
+    }),
+    updatePassword: async () => ({
+      success: false,
+      error: 'Password updates are only active in Supabase backend mode.',
+    }),
+    onAuthStateChange: () => () => {},
     signOut: async () => {
       authService.signOut();
     },

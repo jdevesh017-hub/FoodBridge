@@ -7,9 +7,11 @@ import { LocalDemoBackendProvider } from './localDemo/LocalDemoBackendProvider';
 import { SupabaseBackendProvider } from './supabase/SupabaseBackendProvider';
 import { IBackendProvider } from './types';
 
+let cachedAsyncProvider: IBackendProvider | null = null;
+let cachedEnvKey: string | null = null;
+
 /**
- * Selects the configured backend provider without silently falling back to localStorage
- * when 'supabase' mode is chosen.
+ * Synchronous factory retained for server/Node integration tests.
  */
 export function createBackendProvider(
   env: Record<string, string | boolean | undefined> = import.meta.env
@@ -23,3 +25,9 @@ export function createBackendProvider(
 
   return new LocalDemoBackendProvider();
 }
+
+/**
+ * Code-split async backend loader for browser runtime so @supabase/supabase-js
+ * stays out of the initial local_demo bundle when VITE_BACKEND_MODE='local_demo'.
+ */
+export { getBackendProviderAsync, resetBackendProviderForTests } from './runtimeLoader';

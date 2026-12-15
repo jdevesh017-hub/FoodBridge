@@ -93,3 +93,69 @@ $env:SUPABASE_TEST_ALLOW_REMOTE="true"
 $env:SUPABASE_TEST_TARGET_ENV="staging"
 npm.cmd test
 ```
+
+---
+
+## 4. Isolated Staging Browser Development (`dev:staging`)
+
+Keep `.env.local` untouched at `VITE_BACKEND_MODE="local_demo"` so offline development and production configs stay isolated. To test live Supabase Authentication in the browser against `foodbridge-staging`:
+
+1. Copy `.env.staging.example` to `.env.staging.local` (git-ignored) and set your staging URL + publishable key (`VITE_BACKEND_MODE="supabase"`).
+2. Run:
+```powershell
+npm run dev:staging
+```
+This launches Vite on `http://127.0.0.1:3001` in `--mode staging`, disabling the Dev Role Switcher and Demo Persona accounts.
+
+---
+
+## 5. Temporary Privileged Administrator Approval Procedure (Server-Side Only)
+
+New FoodBridge accounts require two distinct checks:
+1. **Email confirmation** (`auth.users.email_confirmed_at IS NOT NULL`) — activates sign-in and triggers profile initialization.
+2. **FoodBridge account verification** (`profiles.verified = TRUE`, plus `donor_organizations.verified = TRUE` or `ngo_organizations.verified = TRUE`) — unlocks operational permissions.
+
+Users cannot self-verify because `profiles.verified` and organization `verified` columns are protected by column-level PostgreSQL grants and `SECURITY DEFINER` anti-escalation triggers. Until a dedicated server-authorized admin workflow (such as an authenticated Edge Function) is built, approve inspected accounts temporarily using the **Supabase Dashboard -> SQL Editor** (`postgres` role):
+
+```sql
+-- Replace '<USER_UUID>' after verifying NGO registration or Donor establishment records
+BEGIN;
+
+UPDATE public.profiles
+SET verified = TRUE,
+    verified_at = NOW()
+WHERE id = '<USER_UUID>';
+
+UPDATE public.donor_organizations
+SET verified = TRUE
+WHERE owner_user_id = '<USER_UUID>';
+
+UPDATE public.ngo_organizations
+SET verified = TRUE
+WHERE owner_user_id = '<USER_UUID>';
+
+COMMIT;
+```
+
+*(Never expose `service_role` keys or embed an unauthenticated/client-side admin verification page in the frontend.)*
+
+---
+
+## 6. Supabase Auth, PKCE & Email Provider Configuration
+
+Required settings in **Supabase Dashboard -> Authentication -> URL Configuration** for staging and production:
+- **Site URL**: `http://127.0.0.1:3001` (staging) / `https://your-production-domain.com` (production)
+- **Additional Redirect URLs**:
+  - `http://127.0.0.1:3001/**`
+  - `http://localhost:3001/**`
+  - `http://localhost:3000/**`
+  - `https://your-production-domain.com/**`
+- **PKCE Flow**: Enabled in `@supabase/supabase-js` (`flowType: 'pkce'`, `detectSessionInUrl: true`), exchanging `?code=...` alongside `#/login` and `#/reset_password` hash routes.
+- **Email Confirmation**: Enabled (`mailer_autoconfirm: false`, `enable_confirmations: true`).
+- **Default Supabase Mailer Limitations & Outstanding Launch Requirements**:
+  - Built-in Supabase SMTP enforces strict rate limits (`max_frequency: 1m0s` per email and ~2 emails/hour project cap on default SMTP) and does not guarantee inbox deliverability in production.
+  - Before opening public production onboarding, configure a custom SMTP provider in **Authentication -> Notifications / SMTP Settings** with SPF/DKIM/DMARC records on your domain and customize the **Confirm signup** and **Reset password** templates.
+  - **Pending Launch Verification (Required Before Production Go-Live)**:
+    1. Live SMTP email delivery to an actual external inbox (not admin-confirmed synthetic users).
+    2. Clicking the inbox signup confirmation link end-to-end (`?code=...` PKCE exchange -> `#/login` / profile onboarding).
+    3. Clicking the inbox password recovery link end-to-end (`?code=...` PKCE exchange -> `#/reset_password` password update and subsequent sign-in).

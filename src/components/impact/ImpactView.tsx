@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Award,
   Building2,
@@ -16,8 +16,10 @@ import {
   estimateMealsFromKg,
   impactService,
 } from '../../services/impactService';
+import { resolveBackendMode } from '../../backend/config';
+import { getBackendProviderAsync } from '../../backend/runtimeLoader';
 import { formatKg } from '../../services/analyticsService';
-import { UserProfile, UserRole } from '../../types';
+import { ImpactStatistics, UserProfile, UserRole } from '../../types';
 import { EmptyState } from '../common/EmptyState';
 
 interface ImpactViewProps {
@@ -28,24 +30,54 @@ interface ImpactViewProps {
 
 type ImpactSourceFilter = 'combined' | 'demo' | 'live';
 
+const ZERO_LIVE_IMPACT: ImpactStatistics = {
+  totalSurplusKgDiverted: 0,
+  totalMealsRedistributed: 0,
+  completedRescuesCount: 0,
+  participatingDonorsCount: 0,
+  participatingNgosCount: 0,
+  activeVolunteersCount: 0,
+  co2EquivalentPreventedKg: 0,
+};
+
 export const ImpactView: React.FC<ImpactViewProps> = ({
   currentUser = null,
   currentRole = 'public',
   onNavigate,
 }) => {
-  const [sourceFilter, setSourceFilter] = useState<ImpactSourceFilter>('combined');
+  const isSupabaseMode = resolveBackendMode() === 'supabase';
+  const [sourceFilter, setSourceFilter] = useState<ImpactSourceFilter>(
+    isSupabaseMode ? 'live' : 'combined'
+  );
   const [methodologyOpen, setMethodologyOpen] = useState(false);
+  const [remoteLiveSummary, setRemoteLiveSummary] = useState<ImpactStatistics>(ZERO_LIVE_IMPACT);
+
+  useEffect(() => {
+    if (!isSupabaseMode) return;
+    let active = true;
+    void getBackendProviderAsync()
+      .then((provider) => provider.publicImpact.getPublicImpactSummary())
+      .then((res) => {
+        if (active) setRemoteLiveSummary(res);
+      })
+      .catch(() => {
+        // Keep zero summary on read failure rather than mixing local demo data
+      });
+    return () => {
+      active = false;
+    };
+  }, [isSupabaseMode]);
 
   const summary = impactService.getCombinedImpactSummary();
-  const demo = summary.demoBaseline;
-  const live = summary.sessionVerified;
+  const demo = isSupabaseMode ? ZERO_LIVE_IMPACT : summary.demoBaseline;
+  const live = isSupabaseMode ? remoteLiveSummary : summary.sessionVerified;
 
   const isAuthenticated =
     Boolean(currentUser) &&
     (currentRole === 'donor' || currentRole === 'ngo' || currentRole === 'volunteer');
 
   const accountSummary =
-    isAuthenticated && currentUser
+    !isSupabaseMode && isAuthenticated && currentUser
       ? impactService.getAccountContributionSummary(currentUser)
       : null;
 

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { donationService } from '../../services/donationService';
+import { resolveBackendMode } from '../../backend/config';
 import { FoodDonation, UserProfile } from '../../types';
 import { StatusBadge } from '../common/StatusBadge';
 import { AccessibleModal } from '../common/AccessibleModal';
@@ -102,13 +103,21 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
   const [activeSubFilter, setActiveSubFilter] = useState<'all' | 'available' | 'reserved' | 'in_transit'>('all');
   const [historySubFilter, setHistorySubFilter] = useState<'all' | 'delivered' | 'cancelled'>('all');
 
+  const isSupabaseMode = resolveBackendMode() === 'supabase';
   const donorId = user?.role === 'donor' && user?.id ? user.id : '';
   const donorName = user?.organizationName || user?.fullName || '';
   const donorAddress = user?.address || '';
 
-  const myDonations = donorId ? donationService.getDonationsByDonor(donorId) : [];
+  const myDonations = !isSupabaseMode && donorId ? donationService.getDonationsByDonor(donorId) : [];
 
   const openCreatePage = () => {
+    if (isSupabaseMode) {
+      onShowToast(
+        'Donation posting is disabled in Phase 9C until live donation tables are connected.',
+        'info'
+      );
+      return;
+    }
     setEditingDonation(null);
     setActiveTab('create');
     onNavigate('donor_create');
@@ -259,7 +268,7 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
     ? myDonations.find((d) => d.id === openMenu.donationId) || null
     : null;
 
-  if (activeTab === 'create') {
+  if (activeTab === 'create' && !isSupabaseMode) {
     return (
       <DonorDonationForm
         user={user}
@@ -302,7 +311,9 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
             <button
               type="button"
               onClick={openCreatePage}
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-[#F7F6F0] bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded-lg min-h-[44px] shrink-0 cursor-pointer"
+              disabled={isSupabaseMode}
+              title={isSupabaseMode ? 'Disabled until live operational backend is connected' : undefined}
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-[#F7F6F0] bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded-lg min-h-[44px] shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Plus className="w-4 h-4" aria-hidden="true" />
               <span>Donate Food</span>
@@ -504,7 +515,9 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
             <button
               type="button"
               onClick={openCreatePage}
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-[#F7F6F0] bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded-lg min-h-[44px] shrink-0 cursor-pointer"
+              disabled={isSupabaseMode}
+              title={isSupabaseMode ? 'Disabled until live operational backend is connected' : undefined}
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-[#F7F6F0] bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded-lg min-h-[44px] shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Plus className="w-4 h-4" aria-hidden="true" />
               <span>Donate Food</span>

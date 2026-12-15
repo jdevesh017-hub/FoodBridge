@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
+    "dev:staging": "vite --mode staging --port=3001 --host=127.0.0.1",
     "build": "vite build",
     "preview": "vite preview",
     "lint": "tsc --noEmit",

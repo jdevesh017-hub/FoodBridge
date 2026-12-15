@@ -9,6 +9,7 @@ import {
 } from '../../types';
 import { BackendOperationError, SupabasePublicConfig } from '../config';
 import {
+  AuthChangeEventType,
   AuthRegistrationInput,
   IAsyncAuditEventRepository,
   IAsyncAuthGateway,
@@ -19,6 +20,7 @@ import {
   IAsyncReservationRepository,
   IAsyncUserRepository,
   IBackendProvider,
+  ResolvedAuthSession,
 } from '../types';
 import { createFoodBridgeSupabaseClient } from './supabaseClient';
 
@@ -50,53 +52,187 @@ export class SupabaseBackendProvider implements IBackendProvider {
 
   constructor(
     config: SupabasePublicConfig,
-    options?: { persistSession?: boolean; detectSessionInUrl?: boolean }
+    options?: {
+      persistSession?: boolean;
+      detectSessionInUrl?: boolean;
+      storage?: {
+        getItem: (key: string) => string | null;
+        setItem: (key: string, value: string) => void;
+        removeItem: (key: string) => void;
+      };
+    }
   ) {
     this.client = createFoodBridgeSupabaseClient(config, options);
   }
 
+  private async loadAuthoritativeProfile(userId: string): Promise<UserProfile | null> {
+    const { data: profileRow, error: profileError } = await this.client
+      .from('profiles')
+      .select('*')
+      .eq('id', userId)
+      .maybeSingle();
+    throwIfSupabaseError(profileError, 'Failed to load authenticated profile');
+
+    if (!profileRow) {
+      return null;
+    }
+
+    let organizationName: string | undefined;
+    let organizationType: string | undefined;
+    let ngoRegistrationNumber: string | undefined;
+    let serviceRadiusKm: number | undefined;
+    let orgVerified = true;
+
+    if (profileRow.role === 'donor') {
+      const { data: donorOrg, error: donorOrgError } = await this.client
+        .from('donor_organizations')
+        .select('organization_name, organization_type, verified')
+        .eq('owner_user_id', userId)
+        .maybeSingle();
+      throwIfSupabaseError(donorOrgError, 'Failed to load donor organization profile');
+      if (donorOrg) {
+        organizationName = donorOrg.organization_name;
+        organizationType = donorOrg.organization_type;
+        orgVerified = Boolean(donorOrg.verified);
+      } else {
+        orgVerified = false;
+      }
+    } else if (profileRow.role === 'ngo') {
+      const { data: ngoOrg, error: ngoOrgError } = await this.client
+        .from('ngo_organizations')
+        .select('organization_name, ngo_registration_number, verified')
+        .eq('owner_user_id', userId)
+        .maybeSingle();
+      throwIfSupabaseError(ngoOrgError, 'Failed to load NGO organization profile');
+      if (ngoOrg) {
+        organizationName = ngoOrg.organization_name;
+        ngoRegistrationNumber = ngoOrg.ngo_registration_number;
+        orgVerified = Boolean(ngoOrg.verified);
+      } else {
+        orgVerified = false;
+      }
+    } else if (profileRow.role === 'volunteer') {
+      const { data: volProfile, error: volError } = await this.client
+        .from('volunteer_profiles')
+        .select('service_radius_km')
+        .eq('user_id', userId)
+        .maybeSingle();
+      throwIfSupabaseError(volError, 'Failed to load volunteer profile');
+      if (volProfile) {
+        serviceRadiusKm = volProfile.service_radius_km;
+      }
+    }
+
+    return {
+      id: profileRow.id,
+      email: profileRow.email,
+      role: profileRow.role,
+      fullName: profileRow.full_name,
+      organizationName,
+      organizationType,
+      ngoRegistrationNumber,
+      phone: profileRow.phone,
+      address: profileRow.address,
+      lat: profileRow.lat,
+      lng: profileRow.lng,
+      serviceRadiusKm,
+      verified: Boolean(profileRow.verified) && orgVerified,
+      isDemoUser: false,
+    };
+  }
+
   public readonly auth: IAsyncAuthGateway = {
-    getCurrentSession: async () => {
+    getCurrentSession: async (): Promise<ResolvedAuthSession> => {
       const { data: sessionData, error: sessionError } = await this.client.auth.getSession();
       throwIfSupabaseError(sessionError, 'Failed to read Supabase Auth session');
-      const authUser = sessionData.session?.user;
+      const localSession = sessionData.session;
+      if (!localSession?.user) {
+        return {
+          role: 'public',
+          profile: null,
+          isDemoMode: false,
+          isAuthenticated: false,
+          emailConfirmed: false,
+          needsOnboarding: false,
+        };
+      }
+
+      // Authoritatively validate session & email confirmation status with Supabase Auth server
+      const { data: userData, error: userError } = await this.client.auth.getUser();
+      if (userError) {
+        const msg = userError.message || '';
+        const isExpiredOrInvalid =
+          userError.status === 401 ||
+          userError.status === 403 ||
+          /expired|invalid|jwt|session|user from sub claim/i.test(msg);
+        if (isExpiredOrInvalid) {
+          await this.client.auth.signOut({ scope: 'local' });
+          return {
+            role: 'public',
+            profile: null,
+            isDemoMode: false,
+            isAuthenticated: false,
+            emailConfirmed: false,
+            needsOnboarding: false,
+            sessionExpired: true,
+          };
+        }
+        throwIfSupabaseError(userError, 'Failed to verify Supabase Auth session');
+      }
+
+      const authUser = userData.user;
       if (!authUser) {
-        return { role: 'public', profile: null, isDemoMode: false };
+        return {
+          role: 'public',
+          profile: null,
+          isDemoMode: false,
+          isAuthenticated: false,
+          emailConfirmed: false,
+          needsOnboarding: false,
+        };
       }
+
       if (!authUser.email_confirmed_at) {
-        return { role: 'public', profile: null, isDemoMode: false };
+        await this.client.auth.signOut({ scope: 'local' });
+        return {
+          role: 'public',
+          profile: null,
+          isDemoMode: false,
+          isAuthenticated: false,
+          emailConfirmed: false,
+          needsOnboarding: false,
+          pendingEmail: authUser.email,
+        };
       }
 
-      const { data: profileRow, error: profileError } = await this.client
-        .from('profiles')
-        .select('*')
-        .eq('id', authUser.id)
-        .maybeSingle();
-      throwIfSupabaseError(profileError, 'Failed to load authenticated profile');
-
-      if (!profileRow) {
-        return { role: 'public', profile: null, isDemoMode: false };
+      const profile = await this.loadAuthoritativeProfile(authUser.id);
+      if (!profile) {
+        return {
+          role: 'public',
+          profile: null,
+          isDemoMode: false,
+          isAuthenticated: true,
+          emailConfirmed: true,
+          needsOnboarding: true,
+          pendingEmail: authUser.email,
+          authUserId: authUser.id,
+        };
       }
 
       return {
-        role: profileRow.role,
-        profile: {
-          id: profileRow.id,
-          email: profileRow.email,
-          role: profileRow.role,
-          fullName: profileRow.full_name,
-          phone: profileRow.phone,
-          address: profileRow.address,
-          lat: profileRow.lat,
-          lng: profileRow.lng,
-          verified: Boolean(profileRow.verified),
-          isDemoUser: false,
-        },
+        role: profile.role,
+        profile,
         isDemoMode: false,
+        isAuthenticated: true,
+        emailConfirmed: true,
+        needsOnboarding: false,
+        authUserId: authUser.id,
       };
     },
 
-    signUp: async (input: AuthRegistrationInput) => {
+    refreshSessionProfile: async () => this.auth.getCurrentSession(),
+
+    signUp: async (input: AuthRegistrationInput, options?: { emailRedirectTo?: string }) => {
       if (!input.password || input.password.length < 8) {
         return {
           success: false,
@@ -108,6 +244,7 @@ export class SupabaseBackendProvider implements IBackendProvider {
         email: input.email.trim(),
         password: input.password,
         options: {
+          emailRedirectTo: options?.emailRedirectTo,
           data: {
             role: input.role,
             full_name: input.fullName.trim(),
@@ -124,11 +261,34 @@ export class SupabaseBackendProvider implements IBackendProvider {
       });
 
       if (error) {
+        if (/already registered|already exists|duplicate/i.test(error.message)) {
+          return {
+            success: false,
+            error: 'An account with this email address already exists. Please sign in or reset your password.',
+          };
+        }
         return { success: false, error: error.message };
+      }
+
+      // Supabase returns empty identities when email enumeration protection hides duplicate signups
+      if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+        return {
+          success: false,
+          error: 'An account with this email address already exists. Please sign in or use Forgot password.',
+        };
       }
 
       // When email confirmation is required, session is null until the user verifies their email.
       if (!data.session) {
+        return {
+          success: true,
+          user: null,
+          requiresEmailConfirmation: true,
+        };
+      }
+
+      if (!data.user?.email_confirmed_at) {
+        await this.client.auth.signOut({ scope: 'local' });
         return {
           success: true,
           user: null,
@@ -141,17 +301,32 @@ export class SupabaseBackendProvider implements IBackendProvider {
     },
 
     signInWithPassword: async (email: string, password: string) => {
+      const cleanEmail = email.trim();
+      if (!cleanEmail || !password) {
+        return { success: false, error: 'Email address and password are required.' };
+      }
+
       const { data, error } = await this.client.auth.signInWithPassword({
-        email: email.trim(),
+        email: cleanEmail,
         password,
       });
 
       if (error) {
+        if (/email not confirmed/i.test(error.message)) {
+          return {
+            success: false,
+            requiresEmailConfirmation: true,
+            error: 'Your email address is not confirmed yet. Check your inbox or resend the confirmation email below.',
+          };
+        }
+        if (/invalid login credentials/i.test(error.message)) {
+          return { success: false, error: 'Invalid email or password.' };
+        }
         return { success: false, error: error.message };
       }
 
       if (!data.user?.email_confirmed_at) {
-        await this.client.auth.signOut();
+        await this.client.auth.signOut({ scope: 'local' });
         return {
           success: false,
           requiresEmailConfirmation: true,
@@ -160,10 +335,20 @@ export class SupabaseBackendProvider implements IBackendProvider {
       }
 
       const session = await this.auth.getCurrentSession();
+      if (session.needsOnboarding) {
+        return {
+          success: true,
+          user: null,
+          requiresEmailConfirmation: false,
+          needsOnboarding: true,
+        };
+      }
+
       return {
         success: true,
         user: session.profile,
         requiresEmailConfirmation: false,
+        needsOnboarding: false,
       };
     },
 
@@ -189,12 +374,101 @@ export class SupabaseBackendProvider implements IBackendProvider {
       return {
         success: Boolean((data as RpcOutcome)?.success ?? true),
         user: session.profile,
+        needsOnboarding: session.needsOnboarding,
       };
+    },
+
+    resendConfirmationEmail: async (email: string, emailRedirectTo?: string) => {
+      const cleanEmail = email.trim();
+      if (!cleanEmail) {
+        return { success: false, error: 'Please enter your email address first.' };
+      }
+      const { error } = await this.client.auth.resend({
+        type: 'signup',
+        email: cleanEmail,
+        options: emailRedirectTo ? { emailRedirectTo } : undefined,
+      });
+      if (error) {
+        if (/rate limit|for security purposes/i.test(error.message)) {
+          return {
+            success: false,
+            error: 'Please wait a moment before requesting another confirmation email.',
+          };
+        }
+        return { success: false, error: error.message };
+      }
+      return { success: true };
+    },
+
+    requestPasswordReset: async (email: string, redirectTo?: string) => {
+      const cleanEmail = email.trim();
+      if (!cleanEmail) {
+        return { success: false, error: 'Please enter your email address.' };
+      }
+      const { error } = await this.client.auth.resetPasswordForEmail(
+        cleanEmail,
+        redirectTo ? { redirectTo } : undefined
+      );
+      if (error) {
+        if (/rate limit|for security purposes/i.test(error.message)) {
+          return {
+            success: false,
+            error: 'Too many password reset requests. Please wait a minute and try again.',
+          };
+        }
+        return { success: false, error: error.message };
+      }
+      return { success: true };
+    },
+
+    updatePassword: async (newPassword: string) => {
+      if (!newPassword || newPassword.length < 8) {
+        return { success: false, error: 'New password must be at least 8 characters long.' };
+      }
+      const { error } = await this.client.auth.updateUser({ password: newPassword });
+      if (error) {
+        return { success: false, error: error.message };
+      }
+      return { success: true };
+    },
+
+    onAuthStateChange: (listener) => {
+      const { data } = this.client.auth.onAuthStateChange((event) => {
+        // Defer async session resolution outside GoTrue callback lock
+        setTimeout(() => {
+          void (async () => {
+            try {
+              const resolved = await this.auth.getCurrentSession();
+              const mappedEvent: AuthChangeEventType = resolved.sessionExpired
+                ? 'SESSION_EXPIRED'
+                : event === 'PASSWORD_RECOVERY'
+                ? 'PASSWORD_RECOVERY'
+                : event === 'TOKEN_REFRESHED'
+                ? 'TOKEN_REFRESHED'
+                : event === 'USER_UPDATED'
+                ? 'USER_UPDATED'
+                : event === 'SIGNED_OUT'
+                ? 'SIGNED_OUT'
+                : 'SIGNED_IN';
+              listener(mappedEvent, resolved);
+            } catch (err) {
+              console.error('[SupabaseAuth] Error resolving session on auth state change:', err);
+            }
+          })();
+        }, 0);
+      });
+      return () => data.subscription.unsubscribe();
     },
 
     signOut: async () => {
       const { error } = await this.client.auth.signOut();
-      throwIfSupabaseError(error, 'Failed to sign out of Supabase Auth');
+      if (error) {
+        // Always ensure local token is cleared even if remote session already expired
+        await this.client.auth.signOut({ scope: 'local' });
+        if (!/session|jwt|not found|expired/i.test(error.message)) {
+          throwIfSupabaseError(error, 'Failed to sign out of Supabase Auth');
+        }
+      }
     },
   };
 
