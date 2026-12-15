@@ -208,6 +208,7 @@ export default function App() {
   const [hasUnsavedDonationChanges, setHasUnsavedDonationChanges] = useState(false);
   const [supabaseDonorActiveCount, setSupabaseDonorActiveCount] = useState(0);
   const [supabaseNgoActiveCount, setSupabaseNgoActiveCount] = useState(0);
+  const [supabaseVolunteerActiveCount, setSupabaseVolunteerActiveCount] = useState(0);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const showToast = useCallback(
@@ -244,6 +245,7 @@ export default function App() {
         setHasUnsavedDonationChanges(false);
         setSupabaseDonorActiveCount(0);
         setSupabaseNgoActiveCount(0);
+        setSupabaseVolunteerActiveCount(0);
         setAuthBanner({
           type: 'warning',
           message: 'Your session has expired. Please sign in again.',
@@ -287,7 +289,10 @@ export default function App() {
       }
 
       setOnboardingUser(null);
+      setAuditingDonation(null);
       setSupabaseDonorActiveCount(0);
+      setSupabaseNgoActiveCount(0);
+      setSupabaseVolunteerActiveCount(0);
       setSession({ role: 'public', profile: null, isDemoMode: false });
 
       if (eventHint === 'PASSWORD_RECOVERY') {
@@ -346,6 +351,7 @@ export default function App() {
                 setHasUnsavedDonationChanges(false);
                 setSupabaseDonorActiveCount(0);
                 setSupabaseNgoActiveCount(0);
+                setSupabaseVolunteerActiveCount(0);
                 setCurrentView((prev) => {
                   if (isProtectedRoleView(prev) || prev === 'reset_password') {
                     syncHashForView('landing', true);
@@ -754,8 +760,11 @@ export default function App() {
       : []),
   ];
 
-  const volunteerActiveCount =
-    !isSupabaseMode && isVolunteerWorkspace && session.profile?.id
+  const volunteerActiveCount = isSupabaseMode
+    ? isVolunteerWorkspace
+      ? supabaseVolunteerActiveCount
+      : 0
+    : isVolunteerWorkspace && session.profile?.id
       ? volunteerService.getMyAssignments(session.profile.id).length
       : 0;
 
@@ -778,6 +787,7 @@ export default function App() {
       isVerified &&
       (isDonorView(currentView) ||
         isNgoView(currentView) ||
+        isVolunteerView(currentView) ||
         (session.role === 'ngo' && currentView === 'intelligence'))
     ) {
       return null;
@@ -957,6 +967,7 @@ export default function App() {
               onViewSafetyAudit={(donation) => setAuditingDonation(donation)}
               onShowToast={showToast}
               onNavigate={handleNavigate}
+              onActiveCountChange={isSupabaseMode ? setSupabaseVolunteerActiveCount : undefined}
             />
           </>
         )}

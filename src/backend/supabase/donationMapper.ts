@@ -139,7 +139,7 @@ export function mapSupabaseDonationRow(row: Record<string, any>): FoodDonation {
       ? null
       : assignmentRows.find((a) => a.status === 'active' || a.status === 'disputed') ||
         assignmentRows
-          .filter((a) => a.status === 'completed')
+          .filter((a) => a.status === 'completed' || a.status === 'pickup_failed')
           .sort(
             (a, b) => new Date(b.accepted_at).getTime() - new Date(a.accepted_at).getTime()
           )[0] ||

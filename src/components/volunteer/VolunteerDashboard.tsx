@@ -1,6 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { volunteerService, calculateDistanceKm } from '../../services/volunteerService';
 import { resolveBackendMode } from '../../backend/config';
+import { getBackendProviderAsync } from '../../backend';
+import {
+  DOCUMENTED_SAFETY_THRESHOLDS,
+  isControlledTemperatureStorage,
+} from '../../services/fssaiSafetyRules';
 import { userRepository } from '../../repositories';
 import { DonationStatus, FoodCategory, FoodDonation, UserProfile } from '../../types';
 import { StatusBadge } from '../common/StatusBadge';
@@ -51,6 +56,7 @@ interface VolunteerDashboardProps {
   onShowToast: (msg: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
   onNavigate: (view: string) => void;
   initialTab?: 'overview' | 'available' | 'active' | 'history';
+  onActiveCountChange?: (count: number) => void;
 }
 
 type DiscrepancyIssueType =
@@ -119,10 +125,7 @@ function buildDirectionsUrl(lat?: number, lng?: number, address?: string): strin
 }
 
 function requiresPickupTemperatureCheck(donation: FoodDonation): boolean {
-  return (
-    ['prepared_meals', 'dairy_chilled'].includes(donation.foodCategory) ||
-    ['hot_held', 'refrigerated', 'frozen'].includes(donation.safety.storageCondition)
-  );
+  return isControlledTemperatureStorage(donation.safety.storageCondition);
 }
 
 function getHandlingSummary(donation: FoodDonation): string {
@@ -200,8 +203,11 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
   onShowToast,
   onNavigate,
   initialTab = 'overview',
+  onActiveCountChange,
 }) => {
-  const volunteerId = user?.id || '';
+  const isSupabaseMode = resolveBackendMode() === 'supabase';
+  const volunteerId = user?.role === 'volunteer' && user?.id ? user.id : '';
+  const canOperateSupabase = !isSupabaseMode || Boolean(user?.verified);
   const volunteerName = user?.fullName || 'Volunteer';
   const volunteerPhone = user?.phone || '';
   const volunteerAddress = user?.address || '';
@@ -213,6 +219,42 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
 
   const [activeTab, setActiveTab] = useState<'overview' | 'available' | 'active' | 'history'>(initialTab);
   const [refreshTick, setRefreshTick] = useState(0);
+
+  // Supabase async state (strictly isolated per volunteerId; never falls back to localStorage)
+  const [remoteAvailableTasks, setRemoteAvailableTasks] = useState<
+    (FoodDonation & { distanceKm: number })[]
+  >([]);
+  const [remoteActiveRuns, setRemoteActiveRuns] = useState<FoodDonation[]>([]);
+  const [remoteHistory, setRemoteHistory] = useState<FoodDonation[]>([]);
+  const [loadingVolunteerData, setLoadingVolunteerData] = useState<boolean>(
+    () => resolveBackendMode() === 'supabase'
+  );
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const loadSeqRef = useRef(0);
+  const prevVolunteerIdRef = useRef<string | null>(null);
+  const prevInitialTabRef = useRef(initialTab);
+  const contactSeqRef = useRef(0);
+
+  // Scoped contact phone lookup via get_donation_contact_info RPC in Supabase mode
+  const [activeContactInfo, setActiveContactInfo] = useState<{
+    donorContactPhone?: string;
+    ngoContactPhone?: string;
+  } | null>(null);
+
+  // Action busy/error states
+  const [acceptingDonationId, setAcceptingDonationId] = useState<string | null>(null);
+  const [advancingDonationId, setAdvancingDonationId] = useState<string | null>(null);
+  const [isSubmittingPickup, setIsSubmittingPickup] = useState(false);
+  const [pickupError, setPickupError] = useState<string | null>(null);
+  const [isSubmittingArrivalNgo, setIsSubmittingArrivalNgo] = useState(false);
+  const [arrivalNgoError, setArrivalNgoError] = useState<string | null>(null);
+  const [isSubmittingCancel, setIsSubmittingCancel] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const [isSubmittingFailed, setIsSubmittingFailed] = useState(false);
+  const [failedError, setFailedError] = useState<string | null>(null);
+  const [isSubmittingIssue, setIsSubmittingIssue] = useState(false);
+  const [issueError, setIssueError] = useState<string | null>(null);
 
   // Find Deliveries filters
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
@@ -253,9 +295,110 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
   const [issueType, setIssueType] = useState<DiscrepancyIssueType | ''>('');
   const [issueDetails, setIssueDetails] = useState('');
 
+  const triggerRemoteReload = (showSpinner = false) => {
+    if (isSupabaseMode) {
+      if (showSpinner) setLoadingVolunteerData(true);
+      setLoadError(null);
+      setReloadNonce((n) => n + 1);
+    }
+  };
+
+  // Clear cached volunteer records on account change/signout and load account-scoped records from Supabase
   useEffect(() => {
+    if (!isSupabaseMode) return;
+
+    const isUserSwitch = prevVolunteerIdRef.current !== volunteerId;
+    prevVolunteerIdRef.current = volunteerId;
+
+    if (isUserSwitch) {
+      setRemoteAvailableTasks([]);
+      setRemoteActiveRuns([]);
+      setRemoteHistory([]);
+      setLoadError(null);
+      setActiveContactInfo(null);
+      setInspectDonation(null);
+      setReceiptDonation(null);
+      setPickupModalDonation(null);
+      setPickupError(null);
+      setArrivalNgoModalDonation(null);
+      setArrivalNgoError(null);
+      setCancelModalDonation(null);
+      setCancelError(null);
+      setFailedModalDonation(null);
+      setFailedError(null);
+      setIssueModalDonation(null);
+      setIssueError(null);
+      setSelectedTaskId(null);
+      setSelectedActiveRunId(null);
+      setShowRouteMap(false);
+    }
+
+    if (!volunteerId) {
+      setLoadingVolunteerData(false);
+      onActiveCountChange?.(0);
+      return;
+    }
+
+    const seq = ++loadSeqRef.current;
+    if (isUserSwitch) {
+      setLoadingVolunteerData(true);
+    }
+
+    const volLocation =
+      typeof volunteerLat === 'number' &&
+      typeof volunteerLng === 'number' &&
+      hasValidCoords(volunteerLat, volunteerLng)
+        ? { lat: volunteerLat, lng: volunteerLng }
+        : undefined;
+
+    void getBackendProviderAsync()
+      .then((provider) =>
+        Promise.all([
+          provider.deliveries.getAvailableTasks(volLocation),
+          provider.deliveries.getMyActiveDeliveries(volunteerId),
+          provider.deliveries.getMyDeliveryHistory(volunteerId),
+        ])
+      )
+      .then(([availRows, activeRows, historyRows]) => {
+        if (loadSeqRef.current !== seq) return;
+        const availWithDist = availRows.map((d) => ({
+          ...d,
+          distanceKm:
+            typeof (d as FoodDonation & { distanceKm?: number }).distanceKm === 'number'
+              ? ((d as FoodDonation & { distanceKm?: number }).distanceKm as number)
+              : 0,
+        }));
+        setRemoteAvailableTasks(availWithDist);
+        setRemoteActiveRuns(activeRows);
+        setRemoteHistory(historyRows);
+        setLoadError(null);
+      })
+      .catch((err) => {
+        if (loadSeqRef.current !== seq) return;
+        setLoadError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to load volunteer delivery records from FoodBridge servers.'
+        );
+        setRemoteAvailableTasks([]);
+        setRemoteActiveRuns([]);
+        setRemoteHistory([]);
+      })
+      .finally(() => {
+        if (loadSeqRef.current === seq) {
+          setLoadingVolunteerData(false);
+        }
+      });
+  }, [isSupabaseMode, volunteerId, volunteerLat, volunteerLng, reloadNonce, onActiveCountChange]);
+
+  useEffect(() => {
+    const tabChanged = prevInitialTabRef.current !== initialTab;
+    prevInitialTabRef.current = initialTab;
     setActiveTab(initialTab);
-  }, [initialTab]);
+    if (tabChanged && isSupabaseMode && volunteerId) {
+      setReloadNonce((n) => n + 1);
+    }
+  }, [initialTab, isSupabaseMode, volunteerId]);
 
   useEffect(() => {
     setMaxDistanceKm(defaultRadiusKm);
@@ -272,11 +415,9 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
     onNavigate(viewMap[tab]);
   };
 
-  const isSupabaseMode = resolveBackendMode() === 'supabase';
-  // Load volunteer data through existing service contract (re-evaluated per refreshTick); disabled in Supabase mode until Phase 9D
   void refreshTick;
   const rawAvailableTasks = isSupabaseMode
-    ? []
+    ? remoteAvailableTasks
     : volunteerService.getAvailableTasks(
         hasVolunteerLocation ? volunteerLat : undefined,
         hasVolunteerLocation ? volunteerLng : undefined
@@ -286,8 +427,17 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
     (t) => !t.assignedVolunteerId || t.status === 'volunteer_cancelled'
   );
 
-  const myAssignments = isSupabaseMode ? [] : volunteerService.getMyAssignments(volunteerId);
-  const deliveryHistory = isSupabaseMode ? [] : volunteerService.getMyDeliveryHistory(volunteerId);
+  const myAssignments = isSupabaseMode
+    ? remoteActiveRuns
+    : volunteerService.getMyAssignments(volunteerId);
+  const deliveryHistory = isSupabaseMode
+    ? remoteHistory
+    : volunteerService.getMyDeliveryHistory(volunteerId);
+
+  useEffect(() => {
+    if (!isSupabaseMode) return;
+    onActiveCountChange?.(myAssignments.length);
+  }, [isSupabaseMode, myAssignments.length, onActiveCountChange]);
 
   // Only count verified completed ('delivered') records as completed deliveries / food delivered
   const verifiedCompletedDeliveries = deliveryHistory.filter((d) => d.status === 'delivered');
@@ -301,9 +451,9 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
     .filter((d) => d.origin === 'curated_demo')
     .reduce((acc, d) => acc + getEffectiveKg(d), 0);
   const actualDeliveredKg = totalFoodDeliveredKg - demoDeliveredKg;
-  const hasDemoRecords = [...myAssignments, ...deliveryHistory].some(
-    (d) => d.origin === 'curated_demo'
-  );
+  const hasDemoRecords =
+    Boolean(user?.isDemoUser) ||
+    [...myAssignments, ...deliveryHistory].some((d) => d.origin === 'curated_demo');
 
   // Distance + category + storage filters for Find Deliveries
   const filteredTasks = claimableAvailableTasks.filter((task) => {
@@ -352,6 +502,29 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
   const activeRun =
     myAssignments.find((d) => d.id === selectedActiveRunId) || myAssignments[0] || null;
 
+  useEffect(() => {
+    if (!isSupabaseMode || !activeRun || !volunteerId) {
+      setActiveContactInfo(null);
+      return;
+    }
+    const seq = ++contactSeqRef.current;
+    void getBackendProviderAsync()
+      .then((provider) => provider.donations.getContactInfo(activeRun.id))
+      .then((info) => {
+        if (contactSeqRef.current === seq) {
+          setActiveContactInfo({
+            donorContactPhone: info.donorContactPhone,
+            ngoContactPhone: info.ngoContactPhone,
+          });
+        }
+      })
+      .catch(() => {
+        if (contactSeqRef.current === seq) {
+          setActiveContactInfo(null);
+        }
+      });
+  }, [isSupabaseMode, activeRun?.id, activeRun?.status, volunteerId]);
+
   const hasActiveFilterChanges =
     categoryFilter !== 'all' || storageFilter !== 'all' || maxDistanceKm !== defaultRadiusKm;
 
@@ -367,7 +540,73 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
 
   // ==================== HANDLERS ====================
 
-  const handleAcceptDelivery = (donationId: string) => {
+  const handleAcceptDelivery = async (donationId: string) => {
+    if (isSupabaseMode) {
+      if (!canOperateSupabase) {
+        onShowToast(
+          'Account verification pending: Administrator verification is required before accepting deliveries.',
+          'error'
+        );
+        return;
+      }
+      if (acceptingDonationId) return;
+      setAcceptingDonationId(donationId);
+      try {
+        const provider = await getBackendProviderAsync();
+        const res = await provider.deliveries.acceptTask(donationId, {
+          id: volunteerId,
+          name: volunteerName,
+          phone: volunteerPhone,
+        });
+        if (res.success) {
+          const accepted = res.donation || (await provider.donations.findById(donationId)) || undefined;
+          onShowToast(
+            `Delivery accepted for "${accepted?.foodName || 'selected batch'}". Head to the donor pickup address.`,
+            'success'
+          );
+          setInspectDonation(null);
+          setSelectedActiveRunId(donationId);
+          triggerRemoteReload(false);
+          handleTabSelect('active');
+        } else {
+          onShowToast(res.error || 'Could not accept this delivery.', 'error');
+          triggerRemoteReload(false);
+        }
+      } catch (err) {
+        try {
+          const provider = await getBackendProviderAsync();
+          const reconciled = await provider.donations.findById(donationId);
+          if (
+            reconciled &&
+            reconciled.assignedVolunteerId === volunteerId &&
+            reconciled.status === 'assigned'
+          ) {
+            onShowToast(
+              `Delivery accepted for "${reconciled.foodName}". Head to the donor pickup address.`,
+              'success'
+            );
+            setInspectDonation(null);
+            setSelectedActiveRunId(reconciled.id);
+            triggerRemoteReload(false);
+            handleTabSelect('active');
+            return;
+          }
+        } catch {
+          // Fall through to error toast below
+        }
+        onShowToast(
+          err instanceof Error
+            ? err.message
+            : 'Unable to reach FoodBridge servers to accept this delivery.',
+          'error'
+        );
+        triggerRemoteReload(false);
+      } finally {
+        setAcceptingDonationId(null);
+      }
+      return;
+    }
+
     const res = volunteerService.acceptTask(donationId, {
       id: volunteerId,
       name: volunteerName,
@@ -389,7 +628,54 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
     }
   };
 
-  const handleConfirmArrivalAtDonor = (donationId: string) => {
+  const handleConfirmArrivalAtDonor = async (donationId: string) => {
+    if (isSupabaseMode) {
+      if (!canOperateSupabase) {
+        onShowToast('Account verification pending: Verified volunteer status is required.', 'error');
+        return;
+      }
+      if (advancingDonationId) return;
+      setAdvancingDonationId(donationId);
+      try {
+        const provider = await getBackendProviderAsync();
+        const res = await provider.deliveries.confirmArrivalAtDonor(
+          donationId,
+          volunteerId,
+          volunteerName
+        );
+        if (res.success) {
+          onShowToast('Arrival at donor confirmed. Verify packaging and weight before pickup.', 'info');
+          triggerRemoteReload(false);
+        } else {
+          onShowToast(res.error || 'Could not record arrival at donor.', 'error');
+          triggerRemoteReload(false);
+        }
+      } catch (err) {
+        try {
+          const provider = await getBackendProviderAsync();
+          const reconciled = await provider.donations.findById(donationId);
+          if (
+            reconciled &&
+            reconciled.assignedVolunteerId === volunteerId &&
+            reconciled.status === 'arrived_at_donor'
+          ) {
+            onShowToast('Arrival at donor confirmed. Verify packaging and weight before pickup.', 'info');
+            triggerRemoteReload(false);
+            return;
+          }
+        } catch {
+          // Keep error toast
+        }
+        onShowToast(
+          err instanceof Error ? err.message : 'Unable to reach FoodBridge servers.',
+          'error'
+        );
+      } finally {
+        setAdvancingDonationId(null);
+      }
+      return;
+    }
+
     const res = volunteerService.confirmArrivalAtDonor(donationId, volunteerId, volunteerName);
     if (res.success) {
       onShowToast('Arrival at donor confirmed. Verify packaging and weight before pickup.', 'info');
@@ -404,39 +690,164 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
     setVerifiedWeightInput('');
     setPickupTempInput('');
     setContainerSealConfirmed(false);
+    setPickupError(null);
   };
 
-  const handleConfirmPickupSubmit = (e: React.FormEvent) => {
+  const handleConfirmPickupSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pickupModalDonation) return;
+    if (!pickupModalDonation || isSubmittingPickup) return;
+    setPickupError(null);
 
     const kg = Number(verifiedWeightInput);
-    if (Number.isNaN(kg) || kg <= 0) {
-      onShowToast('Enter a valid verified weight in kilograms.', 'error');
+    if (
+      !verifiedWeightInput.trim() ||
+      Number.isNaN(kg) ||
+      !Number.isFinite(kg) ||
+      kg <= 0 ||
+      kg > 1000
+    ) {
+      const msg = 'Enter a valid verified weight between 0.01 and 1000 kg.';
+      setPickupError(msg);
+      onShowToast(msg, 'error');
+      return;
+    }
+
+    const expectedKg =
+      pickupModalDonation.quantity.measuredKg || pickupModalDonation.quantity.donorEstimatedKg;
+    const minReasonableKg = Math.max(0.01, Math.round(expectedKg * 0.5 * 100) / 100);
+    const maxReasonableKg = Math.min(1000, Math.round((expectedKg * 1.25 + 0.5) * 100) / 100);
+    if (kg < minReasonableKg || kg > maxReasonableKg) {
+      const msg = `Verified weight (${kg} kg) differs significantly from listed weight (${expectedKg} kg). Verify the scale reading or report a failed pickup.`;
+      setPickupError(msg);
+      onShowToast(msg, 'error');
       return;
     }
 
     const tempRequired = requiresPickupTemperatureCheck(pickupModalDonation);
     const trimmedTemp = pickupTempInput.trim();
     if (tempRequired && !trimmedTemp) {
-      onShowToast(
-        `Enter a pickup temperature reading (°C) required for ${CATEGORY_LABELS[pickupModalDonation.foodCategory].toLowerCase()}.`,
-        'error'
-      );
+      const msg = `Enter a pickup temperature reading (°C) required for ${pickupModalDonation.safety.storageCondition.replace(
+        /_/g,
+        ' '
+      )} food.`;
+      setPickupError(msg);
+      onShowToast(msg, 'error');
       return;
     }
 
     let parsedTemp: number | undefined;
     if (trimmedTemp) {
       parsedTemp = Number(trimmedTemp);
-      if (Number.isNaN(parsedTemp)) {
-        onShowToast('Enter a valid numeric temperature reading in °C.', 'error');
+      if (Number.isNaN(parsedTemp) || !Number.isFinite(parsedTemp)) {
+        const msg = 'Enter a valid numeric temperature reading in °C.';
+        setPickupError(msg);
+        onShowToast(msg, 'error');
+        return;
+      }
+      if (parsedTemp < -40 || parsedTemp > 120) {
+        const msg = 'Pickup blocked: temperature reading must be between -40°C and 120°C.';
+        setPickupError(msg);
+        onShowToast(msg, 'error');
+        return;
+      }
+      if (
+        pickupModalDonation.safety.storageCondition === 'hot_held' &&
+        parsedTemp < DOCUMENTED_SAFETY_THRESHOLDS.minHotHoldingTempC.value
+      ) {
+        const msg = `Pickup blocked: hot-held temperature (${parsedTemp}°C) is below ${DOCUMENTED_SAFETY_THRESHOLDS.minHotHoldingTempC.value}°C. Report a failed pickup instead.`;
+        setPickupError(msg);
+        onShowToast(msg, 'error');
+        return;
+      }
+      if (
+        pickupModalDonation.safety.storageCondition === 'refrigerated' &&
+        parsedTemp > DOCUMENTED_SAFETY_THRESHOLDS.maxColdHoldingTempC.value
+      ) {
+        const msg = `Pickup blocked: chilled temperature (${parsedTemp}°C) exceeds ${DOCUMENTED_SAFETY_THRESHOLDS.maxColdHoldingTempC.value}°C. Report a failed pickup instead.`;
+        setPickupError(msg);
+        onShowToast(msg, 'error');
+        return;
+      }
+      if (
+        pickupModalDonation.safety.storageCondition === 'frozen' &&
+        parsedTemp > DOCUMENTED_SAFETY_THRESHOLDS.maxFrozenTempC.value
+      ) {
+        const msg = `Pickup blocked: frozen temperature (${parsedTemp}°C) exceeds ${DOCUMENTED_SAFETY_THRESHOLDS.maxFrozenTempC.value}°C. Report a failed pickup instead.`;
+        setPickupError(msg);
+        onShowToast(msg, 'error');
         return;
       }
     }
 
     if (!containerSealConfirmed) {
-      onShowToast('Confirm packaging, handling condition, and loaded weight before proceeding.', 'warning');
+      const msg = 'Confirm packaging, handling condition, and loaded weight before proceeding.';
+      setPickupError(msg);
+      onShowToast(msg, 'warning');
+      return;
+    }
+
+    if (isSupabaseMode) {
+      if (!canOperateSupabase) {
+        setPickupError('Account verification pending: Verified volunteer status is required.');
+        return;
+      }
+      const target = pickupModalDonation;
+      setIsSubmittingPickup(true);
+      try {
+        const provider = await getBackendProviderAsync();
+        const res = await provider.deliveries.confirmPickup(
+          target.id,
+          volunteerId,
+          volunteerName,
+          kg,
+          { pickupTempCelsius: parsedTemp }
+        );
+        if (res.success) {
+          const tempSuffix = parsedTemp !== undefined ? ` (Recorded pickup temp: ${parsedTemp}°C)` : '';
+          onShowToast(
+            `Pickup confirmed (${kg} kg)${tempSuffix}. Head to ${
+              target.reservedByNgoName || 'the recipient NGO'
+            }.`,
+            'success'
+          );
+          setPickupModalDonation(null);
+          setPickupError(null);
+          triggerRemoteReload(false);
+        } else {
+          const msg = res.error || 'Unable to confirm pickup.';
+          setPickupError(msg);
+          onShowToast(msg, 'error');
+        }
+      } catch (err) {
+        try {
+          const provider = await getBackendProviderAsync();
+          const reconciled = await provider.donations.findById(target.id);
+          if (
+            reconciled &&
+            reconciled.assignedVolunteerId === volunteerId &&
+            reconciled.status === 'picked_up'
+          ) {
+            onShowToast(
+              `Pickup confirmed (${reconciled.quantity.pickupConfirmedKg || kg} kg). Head to ${
+                reconciled.reservedByNgoName || 'the recipient NGO'
+              }.`,
+              'success'
+            );
+            setPickupModalDonation(null);
+            setPickupError(null);
+            triggerRemoteReload(false);
+            return;
+          }
+        } catch {
+          // Keep error message
+        }
+        const msg =
+          err instanceof Error ? err.message : 'Unable to reach FoodBridge servers for pickup.';
+        setPickupError(msg);
+        onShowToast(msg, 'error');
+      } finally {
+        setIsSubmittingPickup(false);
+      }
       return;
     }
 
@@ -457,8 +868,10 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
         'success'
       );
       setPickupModalDonation(null);
+      setPickupError(null);
       setRefreshTick((t) => t + 1);
     } else {
+      setPickupError(res.error || 'Unable to confirm pickup.');
       onShowToast(res.error || 'Unable to confirm pickup.', 'error');
     }
   };
@@ -466,11 +879,76 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
   const handleOpenArrivalAtNgoModal = (donation: FoodDonation) => {
     setArrivalNgoModalDonation(donation);
     setArrivalNotesInput('');
+    setArrivalNgoError(null);
   };
 
-  const handleConfirmArrivalAtNgoSubmit = (e: React.FormEvent) => {
+  const handleConfirmArrivalAtNgoSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!arrivalNgoModalDonation) return;
+    if (!arrivalNgoModalDonation || isSubmittingArrivalNgo) return;
+    setArrivalNgoError(null);
+
+    if (isSupabaseMode) {
+      if (!canOperateSupabase) {
+        setArrivalNgoError('Account verification pending: Verified volunteer status is required.');
+        return;
+      }
+      const target = arrivalNgoModalDonation;
+      setIsSubmittingArrivalNgo(true);
+      try {
+        const provider = await getBackendProviderAsync();
+        const res = await provider.deliveries.confirmArrivalAtNgo(
+          target.id,
+          volunteerId,
+          volunteerName,
+          arrivalNotesInput.trim() || undefined
+        );
+        if (res.success) {
+          onShowToast(
+            `Arrival at ${
+              target.reservedByNgoName || 'the NGO'
+            } submitted. Waiting for NGO receipt confirmation.`,
+            'success'
+          );
+          setArrivalNgoModalDonation(null);
+          setArrivalNgoError(null);
+          triggerRemoteReload(false);
+        } else {
+          const msg = res.error || 'Unable to confirm NGO arrival.';
+          setArrivalNgoError(msg);
+          onShowToast(msg, 'error');
+        }
+      } catch (err) {
+        try {
+          const provider = await getBackendProviderAsync();
+          const reconciled = await provider.donations.findById(target.id);
+          if (
+            reconciled &&
+            reconciled.assignedVolunteerId === volunteerId &&
+            reconciled.status === 'awaiting_ngo_confirmation'
+          ) {
+            onShowToast(
+              `Arrival at ${
+                reconciled.reservedByNgoName || 'the NGO'
+              } submitted. Waiting for NGO receipt confirmation.`,
+              'success'
+            );
+            setArrivalNgoModalDonation(null);
+            setArrivalNgoError(null);
+            triggerRemoteReload(false);
+            return;
+          }
+        } catch {
+          // Keep error message
+        }
+        const msg =
+          err instanceof Error ? err.message : 'Unable to reach FoodBridge servers for handover.';
+        setArrivalNgoError(msg);
+        onShowToast(msg, 'error');
+      } finally {
+        setIsSubmittingArrivalNgo(false);
+      }
+      return;
+    }
 
     const res = volunteerService.confirmArrivalAtNgo(
       arrivalNgoModalDonation.id,
@@ -489,6 +967,7 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
       setArrivalNgoModalDonation(null);
       setRefreshTick((t) => t + 1);
     } else {
+      setArrivalNgoError(res.error || 'Unable to confirm NGO arrival.');
       onShowToast(res.error || 'Unable to confirm NGO arrival.', 'error');
     }
   };
@@ -496,13 +975,67 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
   const handleOpenCancelModal = (donation: FoodDonation) => {
     setCancelModalDonation(donation);
     setCancelReason('');
+    setCancelError(null);
   };
 
-  const handleCancelDeliverySubmit = (e: React.FormEvent) => {
+  const handleCancelDeliverySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!cancelModalDonation) return;
+    if (!cancelModalDonation || isSubmittingCancel) return;
+    setCancelError(null);
+
     if (!cancelReason.trim()) {
-      onShowToast('Please select a reason for cancelling this delivery.', 'warning');
+      const msg = 'Please select a reason for cancelling this delivery.';
+      setCancelError(msg);
+      onShowToast(msg, 'warning');
+      return;
+    }
+
+    if (isSupabaseMode) {
+      const target = cancelModalDonation;
+      setIsSubmittingCancel(true);
+      try {
+        const provider = await getBackendProviderAsync();
+        const res = await provider.deliveries.cancelAssignment(
+          target.id,
+          volunteerId,
+          volunteerName,
+          cancelReason
+        );
+        if (res.success) {
+          onShowToast('Delivery cancelled and returned for reassignment.', 'info');
+          setCancelModalDonation(null);
+          setCancelError(null);
+          setShowRouteMap(false);
+          setActiveContactInfo(null);
+          triggerRemoteReload(false);
+        } else {
+          const msg = res.error || 'Unable to cancel delivery.';
+          setCancelError(msg);
+          onShowToast(msg, 'error');
+        }
+      } catch (err) {
+        try {
+          const provider = await getBackendProviderAsync();
+          const reconciled = await provider.donations.findById(target.id);
+          if (!reconciled || reconciled.status === 'volunteer_cancelled') {
+            onShowToast('Delivery cancelled and returned for reassignment.', 'info');
+            setCancelModalDonation(null);
+            setCancelError(null);
+            setShowRouteMap(false);
+            setActiveContactInfo(null);
+            triggerRemoteReload(false);
+            return;
+          }
+        } catch {
+          // Keep error
+        }
+        const msg =
+          err instanceof Error ? err.message : 'Unable to reach FoodBridge servers to cancel.';
+        setCancelError(msg);
+        onShowToast(msg, 'error');
+      } finally {
+        setIsSubmittingCancel(false);
+      }
       return;
     }
 
@@ -518,6 +1051,7 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
       setShowRouteMap(false);
       setRefreshTick((t) => t + 1);
     } else {
+      setCancelError(res.error || 'Unable to cancel delivery.');
       onShowToast(res.error || 'Unable to cancel delivery.', 'error');
     }
   };
@@ -526,13 +1060,56 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
     setFailedModalDonation(donation);
     setFailedReason('');
     setFailedDetails('');
+    setFailedError(null);
   };
 
-  const handleFailedPickupSubmit = (e: React.FormEvent) => {
+  const handleFailedPickupSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!failedModalDonation) return;
+    if (!failedModalDonation || isSubmittingFailed) return;
+    setFailedError(null);
+
     if (!failedReason.trim()) {
-      onShowToast('Please select a reason for the failed pickup.', 'warning');
+      const msg = 'Please select a reason for the failed pickup.';
+      setFailedError(msg);
+      onShowToast(msg, 'warning');
+      return;
+    }
+
+    if (isSupabaseMode) {
+      if (!canOperateSupabase) {
+        setFailedError('Account verification pending: Verified volunteer status is required.');
+        return;
+      }
+      const target = failedModalDonation;
+      setIsSubmittingFailed(true);
+      try {
+        const provider = await getBackendProviderAsync();
+        const res = await provider.deliveries.reportPickupFailure(
+          target.id,
+          volunteerId,
+          volunteerName,
+          failedReason,
+          failedDetails.trim() || undefined
+        );
+        if (res.success) {
+          onShowToast('Failed pickup recorded and logged for review.', 'warning');
+          setFailedModalDonation(null);
+          setFailedError(null);
+          setShowRouteMap(false);
+          triggerRemoteReload(false);
+        } else {
+          const msg = res.error || 'Unable to report failed pickup.';
+          setFailedError(msg);
+          onShowToast(msg, 'error');
+        }
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Unable to reach FoodBridge servers.';
+        setFailedError(msg);
+        onShowToast(msg, 'error');
+      } finally {
+        setIsSubmittingFailed(false);
+      }
       return;
     }
 
@@ -549,6 +1126,7 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
       setShowRouteMap(false);
       setRefreshTick((t) => t + 1);
     } else {
+      setFailedError(res.error || 'Unable to report failed pickup.');
       onShowToast(res.error || 'Unable to report failed pickup.', 'error');
     }
   };
@@ -557,17 +1135,62 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
     setIssueModalDonation(donation);
     setIssueType('');
     setIssueDetails('');
+    setIssueError(null);
   };
 
-  const handleReportIssueSubmit = (e: React.FormEvent) => {
+  const handleReportIssueSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!issueModalDonation) return;
+    if (!issueModalDonation || isSubmittingIssue) return;
+    setIssueError(null);
+
     if (!issueType) {
-      onShowToast('Please select the type of delivery issue.', 'warning');
+      const msg = 'Please select the type of delivery issue.';
+      setIssueError(msg);
+      onShowToast(msg, 'warning');
       return;
     }
     if (!issueDetails.trim()) {
-      onShowToast('Please describe what happened so coordinator teams can review.', 'warning');
+      const msg = 'Please describe what happened so coordinator teams can review.';
+      setIssueError(msg);
+      onShowToast(msg, 'warning');
+      return;
+    }
+
+    if (isSupabaseMode) {
+      if (!canOperateSupabase) {
+        setIssueError('Account verification pending: Verified volunteer status is required.');
+        return;
+      }
+      const target = issueModalDonation;
+      setIsSubmittingIssue(true);
+      try {
+        const provider = await getBackendProviderAsync();
+        const res = await provider.deliveries.reportDiscrepancy(target.id, volunteerId, 'volunteer', {
+          reportedAt: new Date().toISOString(),
+          reportedByRole: 'volunteer',
+          reporterName: volunteerName,
+          issueType,
+          details: issueDetails.trim(),
+        });
+        if (res.success) {
+          onShowToast('Delivery issue submitted for safety and handover review.', 'warning');
+          setIssueModalDonation(null);
+          setIssueError(null);
+          setShowRouteMap(false);
+          triggerRemoteReload(false);
+        } else {
+          const msg = res.error || 'Unable to submit delivery issue.';
+          setIssueError(msg);
+          onShowToast(msg, 'error');
+        }
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Unable to reach FoodBridge servers.';
+        setIssueError(msg);
+        onShowToast(msg, 'error');
+      } finally {
+        setIsSubmittingIssue(false);
+      }
       return;
     }
 
@@ -588,9 +1211,40 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
       setShowRouteMap(false);
       setRefreshTick((t) => t + 1);
     } else {
+      setIssueError(res.error || 'Unable to submit delivery issue.');
       onShowToast(res.error || 'Unable to submit delivery issue.', 'error');
     }
   };
+
+  const supabaseBlock =
+    isSupabaseMode && loadingVolunteerData ? (
+      <div
+        role="status"
+        aria-live="polite"
+        className="bg-white border border-[#E2DFD2] rounded-xl p-8 flex flex-col items-center justify-center gap-3"
+      >
+        <div className="w-7 h-7 border-2 border-[#183D2B]/20 border-t-[#183D2B] rounded-full animate-spin" />
+        <p className="text-sm text-[#50544C]">Loading your volunteer delivery records...</p>
+      </div>
+    ) : isSupabaseMode && loadError ? (
+      <div
+        role="alert"
+        className="bg-white border border-red-200 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+      >
+        <div className="space-y-1">
+          <p className="font-semibold text-sm text-red-900">Unable to load volunteer deliveries</p>
+          <p className="text-xs text-red-800">{loadError}</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => triggerRemoteReload(true)}
+          className="min-h-[40px] px-4 py-2 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] rounded-lg inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+        >
+          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Retry</span>
+        </button>
+      </div>
+    ) : null;
 
   const renderPrimaryDeliveryAction = (run: FoodDonation, fullWidthMobile = false) => {
     const baseWidth = fullWidthMobile ? 'w-full sm:w-auto' : 'w-full sm:w-auto';
@@ -598,11 +1252,12 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
       return (
         <button
           type="button"
+          disabled={!canOperateSupabase || advancingDonationId === run.id}
           onClick={() => handleConfirmArrivalAtDonor(run.id)}
-          className={`${baseWidth} min-h-[44px] px-5 py-2.5 text-sm font-semibold text-[#F7F6F0] bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded-lg inline-flex items-center justify-center gap-2 cursor-pointer`}
+          className={`${baseWidth} min-h-[44px] px-5 py-2.5 text-sm font-semibold text-[#F7F6F0] bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded-lg inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed`}
         >
           <MapPin className="w-4 h-4" aria-hidden="true" />
-          <span>Confirm Arrival at Donor</span>
+          <span>{advancingDonationId === run.id ? 'Updating...' : 'Confirm Arrival at Donor'}</span>
         </button>
       );
     }
@@ -611,8 +1266,9 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
       return (
         <button
           type="button"
+          disabled={!canOperateSupabase}
           onClick={() => handleOpenPickupModal(run)}
-          className={`${baseWidth} min-h-[44px] px-5 py-2.5 text-sm font-semibold text-[#F7F6F0] bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded-lg inline-flex items-center justify-center gap-2 cursor-pointer`}
+          className={`${baseWidth} min-h-[44px] px-5 py-2.5 text-sm font-semibold text-[#F7F6F0] bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded-lg inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed`}
         >
           <Check className="w-4 h-4" aria-hidden="true" />
           <span>Verify &amp; Confirm Pickup</span>
@@ -624,8 +1280,9 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
       return (
         <button
           type="button"
+          disabled={!canOperateSupabase}
           onClick={() => handleOpenArrivalAtNgoModal(run)}
-          className={`${baseWidth} min-h-[44px] px-5 py-2.5 text-sm font-semibold text-[#F7F6F0] bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded-lg inline-flex items-center justify-center gap-2 cursor-pointer`}
+          className={`${baseWidth} min-h-[44px] px-5 py-2.5 text-sm font-semibold text-[#F7F6F0] bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded-lg inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed`}
         >
           <Navigation className="w-4 h-4" aria-hidden="true" />
           <span>Confirm Arrival at NGO</span>
@@ -675,7 +1332,9 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
             )}
           </div>
 
-          {/* 3 Compact Summary Statistics (Strict verified 'delivered' counting) */}
+          {supabaseBlock ?? (
+            <>
+              {/* 3 Compact Summary Statistics (Strict verified 'delivered' counting) */}
           <section aria-label="Volunteer summary statistics" className="space-y-2.5">
             <div className="bg-white border border-[#E2DFD2] rounded-xl grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[#E2DFD2]">
               <div className="p-5 space-y-1">
@@ -853,10 +1512,11 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
                         </button>
                         <button
                           type="button"
+                          disabled={!canOperateSupabase || acceptingDonationId === task.id}
                           onClick={() => handleAcceptDelivery(task.id)}
-                          className="min-h-[44px] sm:min-h-[38px] px-3.5 py-1.5 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] rounded-lg cursor-pointer"
+                          className="min-h-[44px] sm:min-h-[38px] px-3.5 py-1.5 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] rounded-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                         >
-                          Accept Delivery
+                          {acceptingDonationId === task.id ? 'Accepting...' : 'Accept Delivery'}
                         </button>
                       </div>
                     </div>
@@ -865,6 +1525,8 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
               </div>
             )}
           </section>
+            </>
+          )}
         </div>
       )}
 
@@ -882,7 +1544,9 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
             </p>
           </div>
 
-          {/* Filter Bar */}
+          {supabaseBlock ?? (
+            <>
+              {/* Filter Bar */}
           <div className="bg-white p-4 rounded-xl border border-[#E2DFD2] space-y-3 text-xs">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2.5">
@@ -1107,13 +1771,14 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
 
                         <button
                           type="button"
+                          disabled={!canOperateSupabase || acceptingDonationId === task.id}
                           onClick={(e) => {
                             e.stopPropagation();
                             handleAcceptDelivery(task.id);
                           }}
-                          className="min-h-[44px] sm:min-h-[38px] px-4 py-2 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded-lg cursor-pointer"
+                          className="min-h-[44px] sm:min-h-[38px] px-4 py-2 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                         >
-                          Accept Delivery
+                          {acceptingDonationId === task.id ? 'Accepting...' : 'Accept Delivery'}
                         </button>
                       </div>
                     </div>
@@ -1145,6 +1810,8 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
               </p>
             </div>
           </div>
+            </>
+          )}
         </div>
       )}
 
@@ -1162,7 +1829,7 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
             </p>
           </div>
 
-          {myAssignments.length === 0 ? (
+          {supabaseBlock ?? (myAssignments.length === 0 ? (
             <EmptyState
               variant="volunteer-active"
               compact
@@ -1237,9 +1904,14 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
                   activeRun.ngoLng,
                   activeRun.ngoAddress
                 );
-                const ngoContactPhone = activeRun.reservedByNgoId
-                  ? userRepository.findById(activeRun.reservedByNgoId)?.phone
-                  : undefined;
+                const donorContactPhone = isSupabaseMode
+                  ? activeContactInfo?.donorContactPhone || activeRun.donorContactPhone
+                  : activeRun.donorContactPhone;
+                const ngoContactPhone = isSupabaseMode
+                  ? activeContactInfo?.ngoContactPhone
+                  : activeRun.reservedByNgoId
+                    ? userRepository.findById(activeRun.reservedByNgoId)?.phone
+                    : undefined;
 
                 return (
                   <div className="bg-white rounded-xl border border-[#E2DFD2] p-4 sm:p-6 space-y-5">
@@ -1378,9 +2050,9 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
                               <ExternalLink className="w-3 h-3 text-[#647C50]" aria-hidden="true" />
                             </a>
                           )}
-                          {activeRun.donorContactPhone && (
+                          {donorContactPhone && (
                             <a
-                              href={`tel:${activeRun.donorContactPhone}`}
+                              href={`tel:${donorContactPhone}`}
                               className="min-h-[38px] px-3 py-1.5 text-xs font-semibold text-[#183D2B] bg-white border border-[#E2DFD2] hover:bg-[#E8EDE2] rounded-lg inline-flex items-center gap-1.5"
                             >
                               <Phone className="w-3.5 h-3.5 text-[#647C50]" aria-hidden="true" />
@@ -1543,7 +2215,7 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
                 );
               })()}
             </div>
-          )}
+          ))}
         </div>
       )}
 
@@ -1561,6 +2233,7 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
             </p>
           </div>
 
+          {supabaseBlock ?? (
           <div className="bg-white rounded-xl border border-[#E2DFD2] overflow-hidden">
             {deliveryHistory.length === 0 ? (
               <EmptyState
@@ -1661,6 +2334,7 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
               </>
             )}
           </div>
+          )}
         </div>
       )}
 
@@ -1856,10 +2530,11 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
                     inspectDonation.status === 'volunteer_cancelled') && (
                     <button
                       type="button"
+                      disabled={!canOperateSupabase || acceptingDonationId === inspectDonation.id}
                       onClick={() => handleAcceptDelivery(inspectDonation.id)}
-                      className="min-h-[44px] sm:min-h-[38px] px-4 py-2 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] rounded-lg cursor-pointer"
+                      className="min-h-[44px] sm:min-h-[38px] px-4 py-2 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] rounded-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                     >
-                      Accept Delivery
+                      {acceptingDonationId === inspectDonation.id ? 'Accepting...' : 'Accept Delivery'}
                     </button>
                   )}
 
@@ -1931,6 +2606,11 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
             </div>
 
             <div className="space-y-3 text-xs">
+              {pickupError && (
+                <div role="alert" className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-900">
+                  {pickupError}
+                </div>
+              )}
               <div>
                 <label
                   htmlFor="vol-pickup-kg"
@@ -1941,8 +2621,9 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
                 <input
                   id="vol-pickup-kg"
                   type="number"
-                  step="0.1"
-                  min="0.1"
+                  step="0.01"
+                  min="0.01"
+                  max="1000"
                   required
                   placeholder="Enter measured or verified weight in kg"
                   value={verifiedWeightInput}
@@ -2005,9 +2686,10 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
               </button>
               <button
                 type="submit"
-                className="min-h-[44px] sm:min-h-[40px] px-5 py-2 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] rounded-lg cursor-pointer"
+                disabled={isSubmittingPickup}
+                className="min-h-[44px] sm:min-h-[40px] px-5 py-2 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] rounded-lg cursor-pointer disabled:opacity-60"
               >
-                Confirm Food Picked Up
+                {isSubmittingPickup ? 'Confirming...' : 'Confirm Food Picked Up'}
               </button>
             </div>
           </form>
@@ -2061,6 +2743,12 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
               </p>
             </div>
 
+            {arrivalNgoError && (
+              <div role="alert" className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-900">
+                {arrivalNgoError}
+              </div>
+            )}
+
             <div>
               <label
                 htmlFor="vol-ngo-notes"
@@ -2088,9 +2776,10 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
               </button>
               <button
                 type="submit"
-                className="min-h-[44px] sm:min-h-[40px] px-5 py-2 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] rounded-lg cursor-pointer"
+                disabled={isSubmittingArrivalNgo}
+                className="min-h-[44px] sm:min-h-[40px] px-5 py-2 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] rounded-lg cursor-pointer disabled:opacity-60"
               >
-                Submit Arrival for Verification
+                {isSubmittingArrivalNgo ? 'Submitting...' : 'Submit Arrival for Verification'}
               </button>
             </div>
           </form>
@@ -2135,6 +2824,12 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
               to available deliveries so another volunteer can complete the pickup.
             </p>
 
+            {cancelError && (
+              <div role="alert" className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-900">
+                {cancelError}
+              </div>
+            )}
+
             <div>
               <label
                 htmlFor="vol-cancel-reason"
@@ -2173,9 +2868,10 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
               </button>
               <button
                 type="submit"
-                className="min-h-[44px] sm:min-h-[40px] px-5 py-2 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 rounded-lg cursor-pointer"
+                disabled={isSubmittingCancel}
+                className="min-h-[44px] sm:min-h-[40px] px-5 py-2 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 rounded-lg cursor-pointer disabled:opacity-60"
               >
-                Confirm Cancellation
+                {isSubmittingCancel ? 'Cancelling...' : 'Confirm Cancellation'}
               </button>
             </div>
           </form>
@@ -2216,6 +2912,11 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
             </div>
 
             <div className="space-y-3 text-xs">
+              {failedError && (
+                <div role="alert" className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-900">
+                  {failedError}
+                </div>
+              )}
               <div>
                 <label
                   htmlFor="vol-failed-reason"
@@ -2274,9 +2975,10 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
               </button>
               <button
                 type="submit"
-                className="min-h-[44px] sm:min-h-[40px] px-5 py-2 text-xs font-semibold text-white bg-[#C77A54] hover:bg-[#b56c47] rounded-lg cursor-pointer"
+                disabled={isSubmittingFailed}
+                className="min-h-[44px] sm:min-h-[40px] px-5 py-2 text-xs font-semibold text-white bg-[#C77A54] hover:bg-[#b56c47] rounded-lg cursor-pointer disabled:opacity-60"
               >
-                Submit Failed Pickup
+                {isSubmittingFailed ? 'Submitting...' : 'Submit Failed Pickup'}
               </button>
             </div>
           </form>
@@ -2317,6 +3019,11 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
             </div>
 
             <div className="space-y-3 text-xs">
+              {issueError && (
+                <div role="alert" className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-900">
+                  {issueError}
+                </div>
+              )}
               <div>
                 <label
                   htmlFor="vol-issue-type"
@@ -2369,9 +3076,10 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
               </button>
               <button
                 type="submit"
-                className="min-h-[44px] sm:min-h-[40px] px-5 py-2 text-xs font-semibold text-white bg-[#C77A54] hover:bg-[#b56c47] rounded-lg cursor-pointer"
+                disabled={isSubmittingIssue}
+                className="min-h-[44px] sm:min-h-[40px] px-5 py-2 text-xs font-semibold text-white bg-[#C77A54] hover:bg-[#b56c47] rounded-lg cursor-pointer disabled:opacity-60"
               >
-                Submit Issue Report
+                {isSubmittingIssue ? 'Submitting...' : 'Submit Issue Report'}
               </button>
             </div>
           </form>

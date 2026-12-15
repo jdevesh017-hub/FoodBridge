@@ -184,6 +184,13 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
       });
   }, [isSupabaseMode, donorId, reloadNonce, onActiveCountChange]);
 
+  useEffect(() => {
+    if (!isSupabaseMode) return;
+    onActiveCountChange?.(
+      donorId ? remoteDonations.filter((d) => ACTIVE_STATUSES.includes(d.status)).length : 0
+    );
+  }, [isSupabaseMode, donorId, remoteDonations, onActiveCountChange]);
+
   const myDonations = isSupabaseMode
     ? remoteDonations
     : donorId
@@ -421,7 +428,6 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
               const next = exists
                 ? prev.map((d) => (d.id === savedDonation.id ? savedDonation : d))
                 : [savedDonation, ...prev];
-              onActiveCountChange?.(next.filter((d) => ACTIVE_STATUSES.includes(d.status)).length);
               return next;
             });
           }

@@ -25,6 +25,7 @@ import {
 } from '../types';
 import { createFoodBridgeSupabaseClient } from './supabaseClient';
 import { mapSupabaseDemandRow, mapSupabaseDonationRow } from './donationMapper';
+import { calculateDistanceKm } from '../../services/volunteerService';
 
 interface RpcOutcome {
   success?: boolean;
@@ -680,33 +681,92 @@ export class SupabaseBackendProvider implements IBackendProvider {
   };
 
   public readonly deliveries: IAsyncDeliveryRepository = {
-    getAvailableTasks: async () => {
+    getAvailableTasks: async (volunteerLocation, maxDistanceKm) => {
       const { data, error } = await this.client
         .from('donations')
-        .select('*,food_safety_assessments(*),reservations(*)')
+        .select(DONATION_EMBEDDED_SELECT)
         .in('status', ['reserved', 'volunteer_cancelled'])
         .order('created_at', { ascending: false });
       throwIfSupabaseError(error, 'Failed to fetch available delivery tasks');
-      return (data || []) as unknown as FoodDonation[];
+
+      const nowMs = Date.now();
+      const mapped = (data || []).map((row) =>
+        mapSupabaseDonationRow(row as Record<string, unknown>)
+      );
+
+      const eligible = mapped
+        .filter((d) => {
+          if (d.status === 'reserved' && d.assignedVolunteerId) return false;
+          if (d.discrepancyReport) return false;
+          if (
+            d.safety.assessmentOutcome === 'REJECTED' ||
+            d.safety.assessmentOutcome === 'INCOMPLETE_INFORMATION' ||
+            d.safety.complianceStatus === 'rejected_unsafe'
+          ) {
+            return false;
+          }
+          const pickupEndMs = new Date(d.pickupWindowEnd).getTime();
+          if (Number.isFinite(pickupEndMs) && pickupEndMs <= nowMs) return false;
+          const safeUntilMs = new Date(d.safety.safeConsumeUntil).getTime();
+          if (Number.isFinite(safeUntilMs) && safeUntilMs <= nowMs) return false;
+          return true;
+        })
+        .map((d) => {
+          const hasVolLoc =
+            volunteerLocation &&
+            Number.isFinite(volunteerLocation.lat) &&
+            Number.isFinite(volunteerLocation.lng) &&
+            !(volunteerLocation.lat === 0 && volunteerLocation.lng === 0);
+          const hasDonorLoc =
+            Number.isFinite(d.donorLat) &&
+            Number.isFinite(d.donorLng) &&
+            !(d.donorLat === 0 && d.donorLng === 0);
+          const distanceKm =
+            hasVolLoc && hasDonorLoc
+              ? calculateDistanceKm(
+                  volunteerLocation!.lat,
+                  volunteerLocation!.lng,
+                  d.donorLat,
+                  d.donorLng
+                )
+              : 0;
+          return { ...d, distanceKm };
+        });
+
+      if (typeof maxDistanceKm === 'number' && maxDistanceKm > 0) {
+        return eligible.filter((d) => d.distanceKm <= maxDistanceKm);
+      }
+      return eligible;
     },
 
-    getMyActiveDeliveries: async () => {
+    getMyActiveDeliveries: async (volunteerId) => {
       const { data, error } = await this.client
         .from('donations')
-        .select('*,food_safety_assessments(*),reservations(*),volunteer_assignments(*)')
-        .in('status', ['assigned', 'arrived_at_donor', 'picked_up', 'in_transit', 'awaiting_ngo_confirmation']);
+        .select(DONATION_EMBEDDED_SELECT)
+        .in('status', [
+          'assigned',
+          'arrived_at_donor',
+          'picked_up',
+          'in_transit',
+          'awaiting_ngo_confirmation',
+        ])
+        .order('updated_at', { ascending: false });
       throwIfSupabaseError(error, 'Failed to fetch active deliveries');
-      return (data || []) as unknown as FoodDonation[];
+      return (data || [])
+        .map((row) => mapSupabaseDonationRow(row as Record<string, unknown>))
+        .filter((d) => !volunteerId || d.assignedVolunteerId === volunteerId);
     },
 
-    getMyDeliveryHistory: async () => {
+    getMyDeliveryHistory: async (volunteerId) => {
       const { data, error } = await this.client
         .from('donations')
-        .select('*,delivery_receipts(*),discrepancy_reports(*)')
+        .select(DONATION_EMBEDDED_SELECT)
         .in('status', ['delivered', 'pickup_failed', 'delivery_issue', 'disputed'])
         .order('updated_at', { ascending: false });
       throwIfSupabaseError(error, 'Failed to fetch delivery history');
-      return (data || []) as unknown as FoodDonation[];
+      return (data || [])
+        .map((row) => mapSupabaseDonationRow(row as Record<string, unknown>))
+        .filter((d) => !volunteerId || d.assignedVolunteerId === volunteerId);
     },
 
     acceptTask: async (donationId) => {
@@ -715,7 +775,11 @@ export class SupabaseBackendProvider implements IBackendProvider {
       });
       throwIfSupabaseError(error, 'Failed to accept delivery assignment');
       const res = (data || {}) as RpcOutcome;
-      return { success: Boolean(res.success), error: res.error };
+      if (!res.success) {
+        return { success: false, error: res.error };
+      }
+      const donation = (await this.donations.findById(donationId)) ?? undefined;
+      return { success: true, donation };
     },
 
     confirmArrivalAtDonor: async (donationId) => {
