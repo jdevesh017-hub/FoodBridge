@@ -1,3 +1,4 @@
+import { confirmedDeliveries, getConfirmedDeliveredKg, reportingDay } from '../../services/confirmedDelivery';
 import React, { useEffect, useRef, useState } from 'react';
 import { donationService } from '../../services/donationService';
 import { volunteerService, calculateDistanceKm } from '../../services/volunteerService';
@@ -154,12 +155,7 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
   const pendingHoldRef = useRef<{ donationId: string; ngoId: string; isSupabase: boolean } | null>(null);
   const demandClientRequestIdRef = useRef<string>('');
 
-  const getLocalTodayYmd = () => {
-    const now = new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
-      now.getDate()
-    ).padStart(2, '0')}`;
-  };
+  const getLocalTodayYmd = () => reportingDay(Date.now());
 
   const nextDemandRequestId = () =>
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -505,17 +501,17 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
 
   // Completed received donations
   const completedHistory = ngoId
-    ? allDonations.filter((d) => d.reservedByNgoId === ngoId && d.status === 'delivered')
+    ? confirmedDeliveries(allDonations.filter(d => d.reservedByNgoId === ngoId), isSupabaseMode)
     : [];
 
   // Metrics & demo distinction
-  const totalFoodReceivedKg = completedHistory.reduce((acc, d) => acc + getEffectiveKg(d), 0);
+  const totalFoodReceivedKg = completedHistory.reduce((acc, d) => acc + getConfirmedDeliveredKg(d), 0);
   const demoFoodReceivedKg = completedHistory
     .filter((d) => d.origin === 'curated_demo')
-    .reduce((acc, d) => acc + getEffectiveKg(d), 0);
+    .reduce((acc, d) => acc + getConfirmedDeliveredKg(d), 0);
   const actualFoodReceivedKg = completedHistory
     .filter((d) => d.origin === 'user_created')
-    .reduce((acc, d) => acc + getEffectiveKg(d), 0);
+    .reduce((acc, d) => acc + getConfirmedDeliveredKg(d), 0);
   const hasDemoRecords =
     Boolean(user?.isDemoUser) ||
     [...myActiveClaims, ...completedHistory].some((d) => d.origin === 'curated_demo');
@@ -992,7 +988,7 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
       return;
     }
 
-    const requiredByIso = new Date(`${requestRequiredDate}T23:59:59`).toISOString();
+    const requiredByIso = new Date(`${requestRequiredDate}T23:59:59+05:30`).toISOString();
     if (!demandClientRequestIdRef.current) {
       demandClientRequestIdRef.current = nextDemandRequestId();
     }

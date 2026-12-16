@@ -101,6 +101,7 @@ export interface FoodSafetyHistoryRecord {
 }
 
 export interface DeliveryImpactReceipt {
+  isDemoData?: boolean;
   receiptId: string;
   donationId: string;
   deliveredAt: string;

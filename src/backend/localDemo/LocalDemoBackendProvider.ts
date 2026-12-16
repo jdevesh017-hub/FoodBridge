@@ -189,5 +189,9 @@ export class LocalDemoBackendProvider implements IBackendProvider {
 
   public readonly publicImpact: IAsyncPublicImpactGateway = {
     getPublicImpactSummary: async () => impactService.getUserSessionVerifiedImpact(),
+    getMyImpactSummary: async () => {
+      const s = authService.getCurrentSession();
+      return s.profile ? impactService.getAccountContributionSummary(s.profile) : null;
+    },
   };
 }

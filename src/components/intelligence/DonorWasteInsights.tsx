@@ -1,10 +1,12 @@
-import React, { useEffect, useState } from 'react';
-import { AnalyticsTimeRange, FoodCategory, UserProfile } from '../../types';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AnalyticsTimeRange, FoodCategory, FoodDonation, UserProfile } from '../../types';
 import { analyticsService, formatKg, MEAL_PORTION_KG } from '../../services/analyticsService';
+import { getBackendProviderAsync } from '../../backend';
 import { resolveBackendMode } from '../../backend/config';
 import { storageAdapter } from '../../services/storageAdapter';
 import { EmptyState } from '../common/EmptyState';
 import {
+  AlertCircle,
   ArrowRight,
   Calendar,
   Lightbulb,
@@ -32,29 +34,91 @@ const TIME_RANGE_OPTIONS: { id: AnalyticsTimeRange; label: string }[] = [
   { id: 'all', label: 'All time' },
 ];
 
-export const DonorWasteInsights: React.FC<DonorWasteInsightsProps> = ({ user, onNavigate }) => {
+export const DonorWasteInsights: React.FC<DonorWasteInsightsProps> = props => (
+  <DonorWasteInsightsContent key={JSON.stringify([props.user.role, props.user.id])} {...props} />
+);
+
+const DonorWasteInsightsContent: React.FC<DonorWasteInsightsProps> = ({ user, onNavigate }) => {
   const isSupabaseMode = resolveBackendMode() === 'supabase';
   const [timeRange, setTimeRange] = useState<AnalyticsTimeRange>('30d');
   const [dataOrigin, setDataOrigin] = useState<'all' | 'user_created' | 'curated_demo'>('all');
   const [selectedCategory, setSelectedCategory] = useState<'all' | FoodCategory>('all');
-  const [, setTick] = useState(0);
+  const [trendMode, setTrendMode] = useState<'weekly' | 'monthly'>('weekly');
+  const [tick, setTick] = useState(0);
+
+  // Supabase async donor analytics state (strictly scoped to signed-in donor; clears on account switch/logout)
+  const [remoteDonations, setRemoteDonations] = useState<FoodDonation[]>([]);
+  const [loadingRemote, setLoadingRemote] = useState<boolean>(isSupabaseMode);
+  const [remoteError, setRemoteError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const loadSeqRef = useRef(0);
 
   useEffect(() => {
-    if (isSupabaseMode) return;
-    return storageAdapter.subscribe(() => setTick((t) => t + 1));
+    // Re-evaluate rolling windows and pickup deadlines while the view remains open.
+    const refresh = () => setTick(t => t + 1);
+    const timer = window.setInterval(refresh, 60_000);
+    const unsubscribe = isSupabaseMode ? undefined : storageAdapter.subscribe(refresh);
+    return () => {
+      window.clearInterval(timer);
+      unsubscribe?.();
+    };
   }, [isSupabaseMode]);
 
+  useEffect(() => {
+    if (!isSupabaseMode) return;
+    if (!user.id || user.role !== 'donor') {
+      setLoadingRemote(false);
+      return;
+    }
+
+    const seq = ++loadSeqRef.current;
+    void getBackendProviderAsync()
+      .then((provider) =>
+        provider.donations.findAnalytics!('donor', user.id)
+      )
+      .then((rows) => {
+        if (loadSeqRef.current !== seq) return;
+        setRemoteDonations(rows.filter((d) => d.donorId === user.id));
+        setRemoteError(null);
+      })
+      .catch((err) => {
+        if (loadSeqRef.current !== seq) return;
+        setRemoteDonations([]);
+        setRemoteError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to load surplus analytics from FoodBridge servers.'
+        );
+      })
+      .finally(() => {
+        if (loadSeqRef.current === seq) {
+          setLoadingRemote(false);
+        }
+      });
+    return () => { ++loadSeqRef.current; };
+  }, [isSupabaseMode, user.id, user.role, reloadNonce]);
+
+  const effectiveOrigin = isSupabaseMode ? 'user_created' : dataOrigin;
   const authScope = analyticsService.resolveAuthorizedFilter('donor', user, {
     timeRange,
-    origin: dataOrigin,
+    origin: effectiveOrigin,
     category: selectedCategory,
   });
+
+  const metrics = useMemo(() => {
+    if (!authScope.filter || (isSupabaseMode && (loadingRemote || remoteError))) return null;
+    return analyticsService.getDonorInsights(
+      authScope.filter, trendMode, isSupabaseMode ? remoteDonations : undefined
+    );
+  }, [isSupabaseMode, user.id, user.role, tick, effectiveOrigin, remoteDonations, timeRange, selectedCategory, trendMode, loadingRemote, remoteError]);
 
   if (!authScope.authorized || !authScope.filter) {
     return null;
   }
 
-  if (isSupabaseMode) {
+  const canOperateSupabase = !isSupabaseMode || Boolean(user.verified);
+
+  if (isSupabaseMode && (loadingRemote || remoteError)) {
     return (
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-[#E2DFD2]">
@@ -66,46 +130,58 @@ export const DonorWasteInsights: React.FC<DonorWasteInsightsProps> = ({ user, on
           </div>
           <button
             type="button"
-            disabled
-            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-[#F7F6F0] bg-[#183D2B] rounded-lg min-h-[44px] shrink-0 opacity-50 cursor-not-allowed"
+            disabled={!canOperateSupabase}
+            onClick={() => onNavigate('donor_create')}
+            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-[#F7F6F0] bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded-lg min-h-[44px] shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Plus className="w-4 h-4" aria-hidden="true" />
             <span>Donate Food</span>
           </button>
         </div>
 
-        <EmptyState
-          variant="donor-donations"
-          compact
-          title="Analytics sync pending live operational tables"
-          description="Your organization's live PostgreSQL analytics will appear here once donation and delivery synchronization is connected in Phase 9D. Demo browser records are disabled in Supabase mode."
-        />
+        {loadingRemote ? (
+          <div
+            role="status"
+            aria-live="polite"
+            className="bg-white border border-[#E2DFD2] rounded-xl p-8 flex flex-col items-center justify-center gap-3"
+          >
+            <div className="w-7 h-7 border-2 border-[#183D2B]/20 border-t-[#183D2B] rounded-full animate-spin" />
+            <p className="text-sm text-[#50544C]">Loading surplus insights from database...</p>
+          </div>
+        ) : (
+          <div
+            role="alert"
+            className="bg-white border border-red-200 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+          >
+            <div className="flex items-start gap-3">
+              <AlertCircle className="w-5 h-5 text-red-700 shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-red-900">Unable to load Waste Insights</p>
+                <p className="text-xs text-red-800">{remoteError}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setLoadingRemote(true);
+                setRemoteError(null);
+                setReloadNonce((n) => n + 1);
+              }}
+              className="min-h-[40px] px-4 py-2 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] rounded-lg shrink-0 cursor-pointer"
+            >
+              Retry
+            </button>
+          </div>
+        )}
       </div>
     );
   }
 
-  const filterOptions = authScope.filter;
-  const kpis = analyticsService.getFoodWasteKpis(filterOptions);
-  const categoryBreakdown = analyticsService.getCategoryAnalysis({
-    timeRange,
-    origin: dataOrigin,
-    donorId: user.id,
-  });
-  const weekdayDistribution = analyticsService.getWeekdayDistribution(filterOptions);
-  const recommendations = analyticsService.getBetterDecisionRecommendations(filterOptions);
-
-  const scopedRecords = analyticsService.filterDonations(
-    storageAdapter.getDonations(),
-    filterOptions
-  );
-  const hasDemoRecords = scopedRecords.some((d) => d.origin === 'curated_demo');
-  const demoSurplusKg =
-    Math.round(
-      scopedRecords
-        .filter((d) => d.origin === 'curated_demo' && d.status !== 'cancelled_by_donor')
-        .reduce((s, d) => s + (d.quantity.measuredKg ?? d.quantity.donorEstimatedKg ?? 0), 0) * 100
-    ) / 100;
-  const liveSurplusKg = Math.round((kpis.totalSurplusRecordedKg - demoSurplusKg) * 100) / 100;
+  if (!metrics) return null;
+  const { kpis, pipeline, categoryBreakdown, weekdayDistribution, recommendations, periodTrends, forecast } = metrics;
+  const hasDemoRecords = !isSupabaseMode && pipeline.includesDemoData;
+  const demoSurplusKg = pipeline.demoSurplusKg;
+  const liveSurplusKg = pipeline.liveSurplusKg;
 
   const visibleRecommendations = recommendations.slice(0, 3);
   const recommendationsGridClass =
@@ -118,6 +194,7 @@ export const DonorWasteInsights: React.FC<DonorWasteInsightsProps> = ({ user, on
   const topCategoryRow = [...categoryBreakdown].sort((a, b) => b.recordedKg - a.recordedKg)[0];
   const peakWeekday = [...weekdayDistribution].sort((a, b) => b.recordedKg - a.recordedKg)[0];
   const maxWeekdayKg = Math.max(...weekdayDistribution.map((w) => w.recordedKg), 0);
+  const maxPeriodKg = Math.max(...periodTrends.map((b) => Math.max(b.recordedKg, b.deliveredKg)), 0);
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
@@ -132,8 +209,14 @@ export const DonorWasteInsights: React.FC<DonorWasteInsightsProps> = ({ user, on
 
         <button
           type="button"
+          disabled={!canOperateSupabase}
           onClick={() => onNavigate('donor_create')}
-          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-[#F7F6F0] bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded-lg min-h-[44px] shrink-0 cursor-pointer"
+          title={
+            !canOperateSupabase
+              ? 'Administrator verification is required before posting food donations'
+              : undefined
+          }
+          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-[#F7F6F0] bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded-lg min-h-[44px] shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <Plus className="w-4 h-4" aria-hidden="true" />
           <span>Donate Food</span>
@@ -165,20 +248,24 @@ export const DonorWasteInsights: React.FC<DonorWasteInsightsProps> = ({ user, on
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <label htmlFor="donor-insights-origin" className="text-[#50544C] font-medium">
-            Records:
-          </label>
-          <select
-            id="donor-insights-origin"
-            aria-label="Data source filter"
-            value={dataOrigin}
-            onChange={(e) => setDataOrigin(e.target.value as 'all' | 'user_created' | 'curated_demo')}
-            className="min-h-[38px] px-3 py-1.5 bg-[#F7F6F0] border border-[#E2DFD2] rounded-lg text-[#252923] text-base sm:text-xs"
-          >
-            <option value="all">All organization records</option>
-            <option value="user_created">Live session records only</option>
-            <option value="curated_demo">Demo pilot records only</option>
-          </select>
+          {!isSupabaseMode && (
+            <>
+              <label htmlFor="donor-insights-origin" className="text-[#50544C] font-medium">
+                Records:
+              </label>
+              <select
+                id="donor-insights-origin"
+                aria-label="Data source filter"
+                value={dataOrigin}
+                onChange={(e) => setDataOrigin(e.target.value as 'all' | 'user_created' | 'curated_demo')}
+                className="min-h-[38px] px-3 py-1.5 bg-[#F7F6F0] border border-[#E2DFD2] rounded-lg text-[#252923] text-base sm:text-xs"
+              >
+                <option value="all">All organization records</option>
+                <option value="user_created">Live session records only</option>
+                <option value="curated_demo">Demo pilot records only</option>
+              </select>
+            </>
+          )}
 
           {selectedCategory !== 'all' && (
             <button
@@ -194,30 +281,40 @@ export const DonorWasteInsights: React.FC<DonorWasteInsightsProps> = ({ user, on
       </div>
 
       {/* Empty State for Fresh Donors / Empty Range */}
-      {kpis.totalRecordsCount === 0 ? (
+      {pipeline.offeredCount === 0 && pipeline.cancelledByDonorCount === 0 ? (
         <div className="space-y-4">
           <EmptyState
             variant="donor-donations"
             compact
             title="No surplus records in this period"
             description="Once you log food surplus batches for your kitchen, this page will track your redistribution rate, category mix, and weekday patterns."
-            actionText={timeRange !== 'all' || dataOrigin !== 'all' || selectedCategory !== 'all' ? 'View All Time' : 'Donate Food'}
-            actionIcon={
-              timeRange !== 'all' || dataOrigin !== 'all' || selectedCategory !== 'all' ? (
-                <RotateCcw className="w-4 h-4" />
-              ) : (
-                <Plus className="w-4 h-4" />
-              )
+            actionText={
+              timeRange !== 'all' || (!isSupabaseMode && dataOrigin !== 'all') || selectedCategory !== 'all'
+                ? 'View All Time'
+                : canOperateSupabase
+                ? 'Donate Food'
+                : undefined
             }
-            onAction={() => {
-              if (timeRange !== 'all' || dataOrigin !== 'all' || selectedCategory !== 'all') {
-                setTimeRange('all');
-                setDataOrigin('all');
-                setSelectedCategory('all');
-              } else {
-                onNavigate('donor_create');
-              }
-            }}
+            actionIcon={
+              timeRange !== 'all' || (!isSupabaseMode && dataOrigin !== 'all') || selectedCategory !== 'all' ? (
+                <RotateCcw className="w-4 h-4" />
+              ) : canOperateSupabase ? (
+                <Plus className="w-4 h-4" />
+              ) : undefined
+            }
+            onAction={
+              timeRange !== 'all' || (!isSupabaseMode && dataOrigin !== 'all') || selectedCategory !== 'all' || canOperateSupabase
+                ? () => {
+                    if (timeRange !== 'all' || (!isSupabaseMode && dataOrigin !== 'all') || selectedCategory !== 'all') {
+                      setTimeRange('all');
+                      setDataOrigin('all');
+                      setSelectedCategory('all');
+                    } else if (canOperateSupabase) {
+                      onNavigate('donor_create');
+                    }
+                  }
+                : undefined
+            }
           />
         </div>
       ) : (
@@ -280,6 +377,40 @@ export const DonorWasteInsights: React.FC<DonorWasteInsightsProps> = ({ user, on
               <span className="text-[11px] text-[#50544C]">
                 Measures donated surplus only, not total kitchen food waste.
               </span>
+            </div>
+
+            {/* Stage Accounting & Illustrative Environmental/Meal Contribution */}
+            <div className="bg-white border border-[#E2DFD2] rounded-xl p-4 sm:p-5 grid grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+              <div>
+                <p className="text-[#647C50] font-medium">Picked Up (In Transit)</p>
+                <p className="font-mono font-bold text-sm text-[#183D2B] mt-0.5 tabular-nums">
+                  {formatKg(pipeline.pickedUpInTransitKg)} kg
+                </p>
+                <p className="text-[11px] text-[#50544C]">Not counted as delivered until NGO receipt</p>
+              </div>
+              <div>
+                <p className="text-[#647C50] font-medium">Expired / Failed / Disputed</p>
+                <p className="font-mono font-bold text-sm text-[#C77A54] mt-0.5 tabular-nums">
+                  {formatKg(pipeline.expiredOrFailedKg)} kg ({pipeline.expiredOrFailedCount})
+                </p>
+                <p className="text-[11px] text-[#50544C]">
+                  Cancelled: {formatKg(pipeline.cancelledByDonorKg)} kg ({pipeline.cancelledByDonorCount}) · Not proven waste
+                </p>
+              </div>
+              <div>
+                <p className="text-[#647C50] font-medium">Est. Meal Contribution</p>
+                <p className="font-mono font-bold text-sm text-[#183D2B] mt-0.5 tabular-nums">
+                  ~{pipeline.estimatedMeals.toLocaleString('en-IN')} portions
+                </p>
+                <p className="text-[11px] text-[#50544C]">Illustrative 350 g/meal on confirmed receipts</p>
+              </div>
+              <div>
+                <p className="text-[#647C50] font-medium">Est. CO₂e Avoided</p>
+                <p className="font-mono font-bold text-sm text-[#183D2B] mt-0.5 tabular-nums">
+                  {formatKg(pipeline.estimatedCo2eKg)} kg
+                </p>
+                <p className="text-[11px] text-[#50544C]">Illustrative 2.5 kg/kg estimate only</p>
+              </div>
             </div>
           </section>
 
@@ -508,6 +639,118 @@ export const DonorWasteInsights: React.FC<DonorWasteInsightsProps> = ({ user, on
                 <span>Manage active listings</span>
                 <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
+            </div>
+          </section>
+
+          {/* Weekly / Monthly Trends & Explainable Rolling Estimate */}
+          <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <div className="lg:col-span-7 bg-white p-5 sm:p-6 rounded-xl border border-[#E2DFD2] space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E2DFD2]">
+                <div>
+                  <h2 className="font-editorial text-lg font-bold text-[#183D2B]">
+                    {trendMode === 'weekly' ? 'Weekly' : 'Monthly'} Surplus &amp; Delivery Trends
+                  </h2>
+                  <p className="text-xs text-[#50544C]">
+                    Historical logged surplus vs. NGO-confirmed received weight.
+                  </p>
+                </div>
+                <div role="group" aria-label="Trend period mode" className="inline-flex bg-[#E8EDE2] p-1 rounded-lg text-xs">
+                  {(['weekly', 'monthly'] as const).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setTrendMode(m)}
+                      className={`px-2.5 py-1 rounded-md font-semibold capitalize cursor-pointer ${
+                        trendMode === m ? 'bg-white text-[#183D2B]' : 'text-[#50544C]'
+                      }`}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                {periodTrends.map((bucket) => {
+                  const recWidth =
+                    maxPeriodKg > 0 && bucket.recordedKg > 0
+                      ? Math.max(2, Math.round((bucket.recordedKg / maxPeriodKg) * 100))
+                      : 0;
+                  const delWidth =
+                    maxPeriodKg > 0 && bucket.deliveredKg > 0
+                      ? Math.max(2, Math.round((bucket.deliveredKg / maxPeriodKg) * 100))
+                      : 0;
+
+                  return (
+                    <div key={`${bucket.label}_${bucket.rangeNote}`} className="space-y-1 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-[#183D2B]">
+                          {bucket.label}{' '}
+                          <span className="font-normal text-[#50544C]">
+                            ({bucket.rangeNote}{bucket.isPartialPeriod ? ' · partial' : ''})
+                          </span>
+                        </span>
+                        <span className="font-mono tabular-nums text-[#252923]">
+                          {formatKg(bucket.recordedKg)} kg offered ·{' '}
+                          <span className="text-[#647C50]">{formatKg(bucket.deliveredKg)} kg received</span>
+                        </span>
+                      </div>
+                      <div className="w-full h-2 bg-[#F7F6F0] rounded-full overflow-hidden flex gap-0.5">
+                        {recWidth > 0 && (
+                          <div
+                            className="h-full bg-[#647C50]/45 rounded-l-full"
+                            style={{ width: `${recWidth}%` }}
+                          />
+                        )}
+                        {delWidth > 0 && (
+                          <div
+                            className="h-full bg-[#183D2B] rounded-r-full"
+                            style={{ width: `${delWidth}%` }}
+                          />
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="lg:col-span-5 bg-white p-5 sm:p-6 rounded-xl border border-[#E2DFD2] space-y-3">
+              <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#E2DFD2]">
+                <h2 className="font-editorial text-lg font-bold text-[#183D2B]">
+                  Rolling Surplus Estimate
+                </h2>
+                <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#E8EDE2] text-[#183D2B]">
+                  {forecast.hasSufficientData ? 'Statistical estimate' : 'Insufficient data'}
+                </span>
+              </div>
+
+              {forecast.hasSufficientData ? (
+                <div className="space-y-3 text-xs">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="p-3 rounded-lg bg-[#F7F6F0] border border-[#E2DFD2]">
+                      <p className="text-[11px] text-[#647C50]">Est. Weekly Pace</p>
+                      <p className="font-editorial text-xl font-bold text-[#183D2B] tabular-nums">
+                        {formatKg(forecast.projectedWeeklyKg ?? 0)} kg
+                      </p>
+                    </div>
+                    <div className="p-3 rounded-lg bg-[#F7F6F0] border border-[#E2DFD2]">
+                      <p className="text-[11px] text-[#647C50]">Active-Day Avg</p>
+                      <p className="font-editorial text-xl font-bold text-[#183D2B] tabular-nums">
+                        {formatKg(forecast.projectedDailyAvgKg ?? 0)} kg
+                      </p>
+                    </div>
+                  </div>
+                  <p className="text-[#50544C] leading-relaxed">{forecast.basisDescription}</p>
+                  <p className="text-[11px] text-[#647C50] leading-relaxed">{forecast.limitationNote}</p>
+                </div>
+              ) : (
+                <div className="p-4 rounded-lg bg-[#F7F6F0] border border-dashed border-[#D3DECD] space-y-1.5 text-xs">
+                  <p className="font-semibold text-[#183D2B]">Insufficient History for Forecasting</p>
+                  <p className="text-[#50544C] leading-relaxed">{forecast.basisDescription}</p>
+                  <p className="text-[#647C50] leading-relaxed">{forecast.limitationNote}</p>
+                </div>
+              )}
             </div>
           </section>
         </>

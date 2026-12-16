@@ -1,7 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { isActiveDemand, reportingDay } from '../../services/confirmedDelivery';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AnalyticsTimeRange,
   FoodCategory,
+  FoodDonation,
   NgoDemandRequest,
   UserProfile,
 } from '../../types';
@@ -17,11 +19,9 @@ import { resolveBackendMode } from '../../backend/config';
 import { storageAdapter } from '../../services/storageAdapter';
 import { AccessibleModal } from '../common/AccessibleModal';
 import { EmptyState } from '../common/EmptyState';
-import { formatIndianDate } from '../../utils/receiptFormat';
 import {
   AlertCircle,
   ArrowRight,
-  BarChart3,
   Edit3,
   HeartHandshake,
   Lightbulb,
@@ -29,6 +29,10 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+
+const reportDateFormat = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Kolkata', year: 'numeric', month: 'short', day: '2-digit',
+});
 
 interface NgoSupplyDemandViewProps {
   user: UserProfile;
@@ -51,14 +55,19 @@ const HISTORICAL_RANGES: { id: AnalyticsTimeRange; label: string }[] = [
   { id: 'all', label: 'All time' },
 ];
 
-export const NgoSupplyDemandView: React.FC<NgoSupplyDemandViewProps> = ({
+export const NgoSupplyDemandView: React.FC<NgoSupplyDemandViewProps> = props => (
+  <NgoSupplyDemandViewContent key={JSON.stringify([props.user.role, props.user.id])} {...props} />
+);
+
+const NgoSupplyDemandViewContent: React.FC<NgoSupplyDemandViewProps> = ({
   user,
   onNavigate,
   onShowToast,
 }) => {
   const [dataOrigin, setDataOrigin] = useState<'all' | 'user_created' | 'curated_demo'>('all');
   const [historyRange, setHistoryRange] = useState<AnalyticsTimeRange>('30d');
-  const [, setTick] = useState(0);
+  const [ngoTrendMode, setNgoTrendMode] = useState<'weekly' | 'monthly'>('weekly');
+  const [tick, setTick] = useState(0);
 
   // Create / Edit Request Modal state (blank defaults on create)
   const [showRequestModal, setShowRequestModal] = useState(false);
@@ -72,23 +81,17 @@ export const NgoSupplyDemandView: React.FC<NgoSupplyDemandViewProps> = ({
   const [isSavingRequest, setIsSavingRequest] = useState(false);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
 
-  // Supabase async demand requests state (strictly scoped to signed-in NGO)
+  // Supabase async demand requests & claim/receipt records (strictly scoped to signed-in NGO)
   const isSupabaseMode = resolveBackendMode() === 'supabase';
   const [remoteRequests, setRemoteRequests] = useState<NgoDemandRequest[]>([]);
+  const [remoteDonations, setRemoteDonations] = useState<FoodDonation[]>([]);
   const [loadingRequests, setLoadingRequests] = useState<boolean>(isSupabaseMode);
   const [loadRequestsError, setLoadRequestsError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
   const loadSeqRef = useRef(0);
-  const prevNgoIdRef = useRef<string | null>(null);
   const createRequestIdRef = useRef<string>('');
 
-  const getLocalTodayYmd = () => {
-    const now = new Date();
-    const y = now.getFullYear();
-    const m = String(now.getMonth() + 1).padStart(2, '0');
-    const d = String(now.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
-  };
+  const getLocalTodayYmd = () => reportingDay(Date.now());
 
   const nextCreateRequestId = () =>
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -96,23 +99,18 @@ export const NgoSupplyDemandView: React.FC<NgoSupplyDemandViewProps> = ({
       : `dem_req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
   useEffect(() => {
-    if (isSupabaseMode) return;
-    return storageAdapter.subscribe(() => setTick((t) => t + 1));
+    // Re-evaluate rolling windows and pickup deadlines while the view remains open.
+    const refresh = () => setTick(t => t + 1);
+    const timer = window.setInterval(refresh, 60_000);
+    const unsubscribe = isSupabaseMode ? undefined : storageAdapter.subscribe(refresh);
+    return () => {
+      window.clearInterval(timer);
+      unsubscribe?.();
+    };
   }, [isSupabaseMode]);
 
   useEffect(() => {
     if (!isSupabaseMode) return;
-    const isNgoSwitch = prevNgoIdRef.current !== user.id;
-    prevNgoIdRef.current = user.id;
-
-    if (isNgoSwitch) {
-      setRemoteRequests([]);
-      setLoadRequestsError(null);
-      setShowRequestModal(false);
-      setEditingRequest(null);
-      setLoadingRequests(true);
-    }
-
     if (!user.id || user.role !== 'ngo') {
       setLoadingRequests(false);
       return;
@@ -120,32 +118,77 @@ export const NgoSupplyDemandView: React.FC<NgoSupplyDemandViewProps> = ({
 
     const seq = ++loadSeqRef.current;
     void getBackendProviderAsync()
-      .then((provider) => provider.demands.findByNgoId(user.id))
-      .then((rows) => {
+      .then((provider) =>
+        Promise.all([provider.demands.findByNgoId(user.id), provider.donations.findAnalytics!('ngo', user.id)])
+      )
+      .then(([demRows, donRows]) => {
         if (loadSeqRef.current !== seq) return;
-        setRemoteRequests(
-          rows.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-        );
+        setRemoteRequests(demRows.filter(r => r.ngoId === user.id));
+        setRemoteDonations(donRows.filter(d => d.reservedByNgoId === user.id));
         setLoadRequestsError(null);
       })
       .catch((err) => {
         if (loadSeqRef.current !== seq) return;
         setLoadRequestsError(
-          err instanceof Error ? err.message : 'Unable to load food demand requests.'
+          err instanceof Error
+            ? err.message
+            : 'Unable to load Supply & Demand analytics from FoodBridge servers.'
         );
         setRemoteRequests([]);
+        setRemoteDonations([]);
       })
       .finally(() => {
         if (loadSeqRef.current === seq) {
           setLoadingRequests(false);
         }
       });
+    return () => { ++loadSeqRef.current; };
   }, [isSupabaseMode, user.id, user.role, reloadNonce]);
 
+  const effectiveOrigin = isSupabaseMode ? 'user_created' : dataOrigin;
   const authScope = analyticsService.resolveAuthorizedFilter('ngo', user, {
-    origin: dataOrigin,
+    origin: effectiveOrigin,
     timeRange: historyRange,
   });
+
+  const metrics = useMemo(() => {
+    if (!authScope.authorized || (isSupabaseMode && (loadingRequests || loadRequestsError))) return null;
+    const analyticsSources = isSupabaseMode
+      ? { donations: remoteDonations, demands: remoteRequests }
+      : undefined;
+
+    const supplyDemand = analyticsService.getNgoSupplyAndDemand(
+      user.id,
+      { origin: effectiveOrigin },
+      analyticsSources
+    );
+    const historicalReceipts = analyticsService.getNgoHistoricalReceipts(
+      user.id,
+      {
+        timeRange: historyRange,
+        origin: effectiveOrigin,
+      },
+      analyticsSources?.donations
+    );
+    const receivedPeriodTrends = analyticsService.getPeriodTrends(
+      ngoTrendMode,
+      {
+        ngoId: user.id,
+        origin: effectiveOrigin,
+        status: 'delivered',
+      },
+      analyticsSources?.donations
+    );
+    const intakeForecast = analyticsService.getExplainableForecast(
+      'ngo_received',
+      {
+        ngoId: user.id,
+        origin: effectiveOrigin,
+      },
+      analyticsSources?.donations
+    );
+    return { supplyDemand, historicalReceipts, receivedPeriodTrends, intakeForecast };
+  }, [isSupabaseMode, user.id, user.role, tick, effectiveOrigin, remoteRequests, remoteDonations, historyRange, ngoTrendMode, loadingRequests, loadRequestsError]);
 
   if (!authScope.authorized) {
     return null;
@@ -186,7 +229,7 @@ export const NgoSupplyDemandView: React.FC<NgoSupplyDemandViewProps> = ({
     setRequestUrgency(req.urgency);
     const d = req.requiredByDate ? new Date(req.requiredByDate) : new Date();
     setRequestRequiredDate(
-      !Number.isNaN(d.getTime()) ? d.toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10)
+      !Number.isNaN(d.getTime()) ? reportingDay(d.getTime()) : getLocalTodayYmd()
     );
     setRequestNotes(req.notes || '');
     setRequestError(null);
@@ -210,7 +253,7 @@ export const NgoSupplyDemandView: React.FC<NgoSupplyDemandViewProps> = ({
       return;
     }
 
-    const requiredByIso = new Date(`${requestRequiredDate}T23:59:59`).toISOString();
+    const requiredByIso = new Date(`${requestRequiredDate}T23:59:59+05:30`).toISOString();
 
     if (isSupabaseMode) {
       if (!canOperateSupabase) {
@@ -523,15 +566,7 @@ export const NgoSupplyDemandView: React.FC<NgoSupplyDemandViewProps> = ({
     </AccessibleModal>
   ) : null;
 
-  if (isSupabaseMode) {
-    const supabaseOpenRequests = remoteRequests.filter(
-      (r) => r.status !== 'cancelled' && r.status !== 'expired'
-    );
-    const totalRequestedKg = supabaseOpenRequests.reduce(
-      (acc, r) => acc + Number(r.requestedDailyKg || 0),
-      0
-    );
-
+  if (isSupabaseMode && (loadingRequests || loadRequestsError)) {
     return (
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-[#E2DFD2]">
@@ -545,11 +580,6 @@ export const NgoSupplyDemandView: React.FC<NgoSupplyDemandViewProps> = ({
             type="button"
             disabled={!canOperateSupabase}
             onClick={handleOpenCreateModal}
-            title={
-              !canOperateSupabase
-                ? 'Administrator verification is required before posting food requests'
-                : undefined
-            }
             className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-[#F7F6F0] bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded-lg min-h-[44px] shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Plus className="w-4 h-4" aria-hidden="true" />
@@ -564,9 +594,11 @@ export const NgoSupplyDemandView: React.FC<NgoSupplyDemandViewProps> = ({
             className="bg-white border border-[#E2DFD2] rounded-xl p-8 flex flex-col items-center justify-center gap-3"
           >
             <div className="w-7 h-7 border-2 border-[#183D2B]/20 border-t-[#183D2B] rounded-full animate-spin" />
-            <p className="text-sm text-[#50544C]">Loading your organization&apos;s food requests...</p>
+            <p className="text-sm text-[#50544C]">
+              Loading your organization&apos;s food requests...
+            </p>
           </div>
-        ) : loadRequestsError ? (
+        ) : (
           <div
             role="alert"
             className="bg-white border border-red-200 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
@@ -574,7 +606,9 @@ export const NgoSupplyDemandView: React.FC<NgoSupplyDemandViewProps> = ({
             <div className="flex items-start gap-3">
               <AlertCircle className="w-5 h-5 text-red-700 shrink-0 mt-0.5" aria-hidden="true" />
               <div className="space-y-1">
-                <p className="text-sm font-semibold text-red-900">Unable to load food requests</p>
+                <p className="text-sm font-semibold text-red-900">
+                  Unable to load Supply &amp; Demand
+                </p>
                 <p className="text-xs text-red-800">{loadRequestsError}</p>
               </div>
             </div>
@@ -590,157 +624,22 @@ export const NgoSupplyDemandView: React.FC<NgoSupplyDemandViewProps> = ({
               Retry
             </button>
           </div>
-        ) : (
-          <>
-            {/* Live Request Target Summary + Deferred Analytics Disclosure */}
-            <section className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-              <div className="bg-white border border-[#E2DFD2] rounded-xl p-5 space-y-1">
-                <p className="text-xs font-medium text-[#647C50]">Active Food Requested</p>
-                <p className="font-editorial text-3xl font-bold text-[#183D2B] tabular-nums">
-                  {formatKg(totalRequestedKg)}{' '}
-                  <span className="text-base font-sans font-normal text-[#50544C]">kg/day</span>
-                </p>
-                <p className="text-xs text-[#50544C]">
-                  Across {supabaseOpenRequests.length} active{' '}
-                  {supabaseOpenRequests.length === 1 ? 'request' : 'requests'} for {ngoName}
-                </p>
-              </div>
-
-              <div className="lg:col-span-2 bg-[#F7F6F0] border border-[#E2DFD2] rounded-xl p-5 flex items-start gap-3">
-                <BarChart3 className="w-5 h-5 text-[#647C50] shrink-0 mt-0.5" aria-hidden="true" />
-                <div className="space-y-1 text-xs">
-                  <p className="font-semibold text-[#183D2B]">
-                    Cross-Delivery Coverage Analytics &amp; Forecasting Pending (Phase 10D)
-                  </p>
-                  <p className="text-[#50544C] leading-relaxed">
-                    Managing your shelter&apos;s food demand requests is connected live to PostgreSQL below.
-                    Automated 24-hour category shortfall comparisons and multi-period demand forecasting are deferred to Phase 10D rather than displaying placeholder estimates.
-                  </p>
-                </div>
-              </div>
-            </section>
-
-            {/* Live Account-Specific Food Requests */}
-            <section className="bg-white rounded-xl border border-[#E2DFD2] overflow-hidden">
-              <div className="px-5 py-4 border-b border-[#E2DFD2] flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h2 className="font-editorial text-lg font-bold text-[#183D2B]">
-                    Your Food Requests ({supabaseOpenRequests.length} active)
-                  </h2>
-                  <p className="text-xs text-[#50544C]">
-                    Create, edit, or cancel daily category requests for {ngoName}.
-                  </p>
-                </div>
-                {canOperateSupabase && (
-                  <button
-                    type="button"
-                    onClick={handleOpenCreateModal}
-                    className="text-xs font-semibold text-[#183D2B] hover:underline inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Add request</span>
-                  </button>
-                )}
-              </div>
-
-              {remoteRequests.length === 0 ? (
-                <div className="p-5">
-                  <EmptyState
-                    variant="ngo-reservations"
-                    compact
-                    title="No food requests posted yet"
-                    description="Create a category request so your daily shelter meal requirements appear here."
-                    actionText={canOperateSupabase ? 'Request Food' : undefined}
-                    actionIcon={canOperateSupabase ? <Plus className="w-4 h-4" /> : undefined}
-                    onAction={canOperateSupabase ? handleOpenCreateModal : undefined}
-                    className="border-0 shadow-none"
-                  />
-                </div>
-              ) : (
-                <div className="divide-y divide-[#E2DFD2]">
-                  {remoteRequests.map((req) => {
-                    const isCancelled = req.status === 'cancelled' || req.status === 'fulfilled';
-                    return (
-                      <div
-                        key={req.id}
-                        className={`px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                          isCancelled ? 'bg-[#F7F6F0]/60 opacity-75' : 'bg-white'
-                        }`}
-                      >
-                        <div className="space-y-1 min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-sm font-semibold text-[#183D2B]">
-                              {CATEGORY_LABELS[req.category]}
-                            </span>
-                            <span className="font-mono text-xs font-bold text-[#183D2B]">
-                              {formatKg(req.requestedDailyKg)} kg/day
-                            </span>
-                            <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-[#E8EDE2] text-[#183D2B] capitalize">
-                              {req.urgency} urgency
-                            </span>
-                            <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-[#F7F6F0] border border-[#E2DFD2] text-[#50544C] capitalize">
-                              {req.status.replace(/_/g, ' ')}
-                            </span>
-                          </div>
-                          {req.notes && <p className="text-xs text-[#50544C]">{req.notes}</p>}
-                          <p className="text-[11px] text-[#647C50]">
-                            Needed by {formatIndianDate(req.requiredByDate)} · Posted{' '}
-                            {formatIndianDate(req.createdAt)} · ~{req.servingsTarget.toLocaleString()}{' '}
-                            estimated meal portions/day
-                          </p>
-                        </div>
-
-                        {!isCancelled && canOperateSupabase && (
-                          <div className="flex items-center gap-2 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEditModal(req)}
-                              className="min-h-[38px] px-3 py-1.5 text-xs font-semibold text-[#183D2B] bg-[#F7F6F0] border border-[#E2DFD2] hover:bg-[#E8EDE2] rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
-                              <span>Edit</span>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={cancellingId === req.id}
-                              onClick={() => handleCancelRequest(req)}
-                              className="min-h-[38px] px-3 py-1.5 text-xs font-semibold text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                            >
-                              <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                              <span>{cancellingId === req.id ? 'Cancelling...' : 'Cancel Request'}</span>
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
-          </>
         )}
-
-        {requestModalElement}
       </div>
     );
   }
 
-  const supplyDemand = analyticsService.getNgoSupplyAndDemand(ngoId, { origin: dataOrigin });
-  const historicalReceipts = analyticsService.getNgoHistoricalReceipts(ngoId, {
-    timeRange: historyRange,
-    origin: dataOrigin,
-  });
-
-  const myRequests = demandRepository
-    .findByNgoId(ngoId)
+  if (!metrics) return null;
+  const { supplyDemand, historicalReceipts, receivedPeriodTrends, intakeForecast } = metrics;
+  const myRequests = (isSupabaseMode ? remoteRequests : demandRepository.findByNgoId(ngoId))
     .filter((dem) => {
-      if (dataOrigin === 'curated_demo') return isDemoDemandRecord(dem);
-      if (dataOrigin === 'user_created') return !isDemoDemandRecord(dem);
+      if (effectiveOrigin === 'curated_demo') return isDemoDemandRecord(dem);
+      if (effectiveOrigin === 'user_created') return !isDemoDemandRecord(dem);
       return true;
     })
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
-  const openRequests = myRequests.filter((r) => r.status !== 'cancelled' && r.status !== 'expired');
+  const openRequests = myRequests.filter(r => isActiveDemand(r));
 
   // Grounded NGO planning insights
   const planningInsights: { title: string; detail: string; actionLabel?: string; view?: string }[] = [];
@@ -790,8 +689,14 @@ export const NgoSupplyDemandView: React.FC<NgoSupplyDemandViewProps> = ({
 
         <button
           type="button"
+          disabled={!canOperateSupabase}
           onClick={handleOpenCreateModal}
-          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-[#F7F6F0] bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded-lg min-h-[44px] shrink-0 cursor-pointer"
+          title={
+            !canOperateSupabase
+              ? 'Administrator verification is required before posting food requests'
+              : undefined
+          }
+          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-[#F7F6F0] bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded-lg min-h-[44px] shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <Plus className="w-4 h-4" aria-hidden="true" />
           <span>Request Food</span>
@@ -805,26 +710,28 @@ export const NgoSupplyDemandView: React.FC<NgoSupplyDemandViewProps> = ({
             Reporting Period: Daily Targets vs. Last 24 Hours Confirmed Receipts
           </p>
           <p className="text-[#50544C]">
-            Compares your organization&apos;s active daily requests against deliveries confirmed within the past 24 hours.
+            Daily targets include requests due today or later (IST). Coverage compares each category with the last 24 hours of receipts. It does not allocate deliveries to individual requests.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
-          <label htmlFor="ngo-sd-origin" className="text-[#50544C] font-medium shrink-0">
-            Records:
-          </label>
-          <select
-            id="ngo-sd-origin"
-            aria-label="Data source filter"
-            value={dataOrigin}
-            onChange={(e) => setDataOrigin(e.target.value as 'all' | 'user_created' | 'curated_demo')}
-            className="min-h-[38px] max-w-full px-3 py-1.5 bg-[#F7F6F0] border border-[#E2DFD2] rounded-lg text-[#252923] text-base sm:text-xs"
-          >
-            <option value="all">All organization records</option>
-            <option value="user_created">Live session records only</option>
-            <option value="curated_demo">Demo pilot records only</option>
-          </select>
-        </div>
+        {!isSupabaseMode && (
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <label htmlFor="ngo-sd-origin" className="text-[#50544C] font-medium shrink-0">
+              Records:
+            </label>
+            <select
+              id="ngo-sd-origin"
+              aria-label="Data source filter"
+              value={dataOrigin}
+              onChange={(e) => setDataOrigin(e.target.value as 'all' | 'user_created' | 'curated_demo')}
+              className="min-h-[38px] max-w-full px-3 py-1.5 bg-[#F7F6F0] border border-[#E2DFD2] rounded-lg text-[#252923] text-base sm:text-xs"
+            >
+              <option value="all">All organization records</option>
+              <option value="user_created">Live session records only</option>
+              <option value="curated_demo">Demo pilot records only</option>
+            </select>
+          </div>
+        )}
       </div>
 
       {/* 3 Compact Primary Metrics (Normalized 24h Period) */}
@@ -871,7 +778,8 @@ export const NgoSupplyDemandView: React.FC<NgoSupplyDemandViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#50544C]">
-          {supplyDemand.includesDemoData ? (
+        {!isSupabaseMode ? (
+          supplyDemand.includesDemoData ? (
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-block px-2 py-0.5 rounded bg-[#E8EDE2] text-[#183D2B] font-semibold text-[11px]">
                 Demo Data
@@ -883,7 +791,10 @@ export const NgoSupplyDemandView: React.FC<NgoSupplyDemandViewProps> = ({
             </div>
           ) : (
             <span>Showing food requirements and receipts for {ngoName}.</span>
-          )}
+          )
+        ) : (
+          <span>Showing live PostgreSQL food requirements and confirmed receipts for {ngoName}.</span>
+        )}
 
           {showAggregateDifferenceNote && (
             <span>
@@ -1010,17 +921,19 @@ export const NgoSupplyDemandView: React.FC<NgoSupplyDemandViewProps> = ({
               Your Food Requests ({openRequests.length} active)
             </h2>
             <p className="text-xs text-[#50544C]">
-              Edit daily targets or cancel fulfilled or outdated requests for {ngoName}.
+              Edit or cancel active daily targets for {ngoName}.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={handleOpenCreateModal}
-            className="text-xs font-semibold text-[#183D2B] hover:underline inline-flex items-center gap-1 cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Add request</span>
-          </button>
+          {canOperateSupabase && (
+            <button
+              type="button"
+              onClick={handleOpenCreateModal}
+              className="text-xs font-semibold text-[#183D2B] hover:underline inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Add request</span>
+            </button>
+          )}
         </div>
 
         {myRequests.length === 0 ? (
@@ -1030,21 +943,22 @@ export const NgoSupplyDemandView: React.FC<NgoSupplyDemandViewProps> = ({
               compact
               title="No food requests posted yet"
               description="Create a category request so your daily shelter meal requirements appear in Supply & Demand."
-              actionText="Request Food"
-              actionIcon={<Plus className="w-4 h-4" />}
-              onAction={handleOpenCreateModal}
+              actionText={canOperateSupabase ? 'Request Food' : undefined}
+              actionIcon={canOperateSupabase ? <Plus className="w-4 h-4" /> : undefined}
+              onAction={canOperateSupabase ? handleOpenCreateModal : undefined}
               className="border-0 shadow-none"
             />
           </div>
         ) : (
           <div className="divide-y divide-[#E2DFD2]">
             {myRequests.map((req) => {
-              const isCancelled = req.status === 'cancelled';
+              const active = isActiveDemand(req);
+              const pastDue = !active && ['active', 'partially_fulfilled'].includes(req.status);
               return (
                 <div
                   key={req.id}
                   className={`px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                    isCancelled ? 'bg-[#F7F6F0]/60 opacity-75' : 'bg-white'
+                    !active ? 'bg-[#F7F6F0]/60 opacity-75' : 'bg-white'
                   }`}
                 >
                   <div className="space-y-1 min-w-0">
@@ -1059,17 +973,18 @@ export const NgoSupplyDemandView: React.FC<NgoSupplyDemandViewProps> = ({
                         {req.urgency} urgency
                       </span>
                       <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-[#F7F6F0] border border-[#E2DFD2] text-[#50544C] capitalize">
-                        {req.status.replace(/_/g, ' ')}
+                        {pastDue ? 'Past due' : req.status.replace(/_/g, ' ')}
                       </span>
                     </div>
                     {req.notes && <p className="text-xs text-[#50544C]">{req.notes}</p>}
                     <p className="text-[11px] text-[#647C50]">
-                      Posted {formatIndianDate(req.createdAt)} · ~
+                      Needed by {reportDateFormat.format(new Date(req.requiredByDate))} · Posted{' '}
+                      {reportDateFormat.format(new Date(req.createdAt))} · ~
                       {req.servingsTarget.toLocaleString()} estimated meal portions/day
                     </p>
                   </div>
 
-                  {!isCancelled && (
+                  {(active || pastDue) && canOperateSupabase && (
                     <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="button"
@@ -1081,11 +996,12 @@ export const NgoSupplyDemandView: React.FC<NgoSupplyDemandViewProps> = ({
                       </button>
                       <button
                         type="button"
+                        disabled={cancellingId === req.id}
                         onClick={() => handleCancelRequest(req)}
-                        className="min-h-[38px] px-3 py-1.5 text-xs font-semibold text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                        className="min-h-[38px] px-3 py-1.5 text-xs font-semibold text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                       >
                         <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Cancel Request</span>
+                        <span>{cancellingId === req.id ? 'Cancelling...' : 'Cancel Request'}</span>
                       </button>
                     </div>
                   )}
@@ -1152,9 +1068,44 @@ export const NgoSupplyDemandView: React.FC<NgoSupplyDemandViewProps> = ({
               </div>
             ))}
           </div>
+
+          <div className="pt-3 border-t border-[#E2DFD2] space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-[#183D2B]">
+                {ngoTrendMode === 'weekly' ? 'Weekly' : 'Monthly'} Received Trend
+              </p>
+              <div role="group" aria-label="NGO received trend period" className="inline-flex bg-[#E8EDE2] p-1 rounded-lg text-[11px]">
+                {(['weekly', 'monthly'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setNgoTrendMode(m)}
+                    className={`px-2 py-0.5 rounded font-semibold capitalize cursor-pointer ${
+                      ngoTrendMode === m ? 'bg-white text-[#183D2B]' : 'text-[#50544C]'
+                    }`}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5 text-xs">
+              {receivedPeriodTrends.map((b) => (
+                <div key={`${b.label}_${b.rangeNote}`} className="flex items-center justify-between gap-2">
+                  <span className="text-[#50544C]">
+                    {b.label} <span className="text-[11px]">({b.rangeNote})</span>
+                  </span>
+                  <span className="font-mono font-semibold text-[#183D2B]">
+                    {formatKg(b.deliveredKg)} kg
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
 
-        {/* Practical Planning Insights */}
+        {/* Practical Planning Insights & Rolling Intake Estimate */}
         <div className="lg:col-span-5 bg-white p-5 sm:p-6 rounded-xl border border-[#E2DFD2] space-y-4">
           <div className="flex items-center justify-between pb-3 border-b border-[#E2DFD2]">
             <h2 className="font-editorial text-lg font-bold text-[#183D2B]">Planning Insights</h2>
@@ -1186,6 +1137,35 @@ export const NgoSupplyDemandView: React.FC<NgoSupplyDemandViewProps> = ({
                 )}
               </div>
             ))}
+
+            {/* Honest Rolling Intake Estimate / Insufficient-Data State */}
+            <div className="p-3.5 rounded-lg bg-[#F7F6F0] border border-dashed border-[#D3DECD] space-y-1.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-semibold text-[#183D2B]">Rolling Intake Estimate</p>
+                <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-white border border-[#E2DFD2] text-[#183D2B]">
+                  {intakeForecast.hasSufficientData ? 'Statistical estimate' : 'Insufficient data'}
+                </span>
+              </div>
+              {intakeForecast.hasSufficientData ? (
+                <>
+                  <p className="font-mono font-bold text-sm text-[#183D2B]">
+                    ~{formatKg(intakeForecast.projectedWeeklyKg ?? 0)} kg/week (avg{' '}
+                    {formatKg(intakeForecast.projectedDailyAvgKg ?? 0)} kg/active day)
+                  </p>
+                  <p className="text-[#50544C] leading-relaxed">{intakeForecast.basisDescription}</p>
+                  <p className="text-[11px] text-[#647C50] leading-relaxed">
+                    {intakeForecast.limitationNote}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="text-[#50544C] leading-relaxed">{intakeForecast.basisDescription}</p>
+                  <p className="text-[11px] text-[#647C50] leading-relaxed">
+                    {intakeForecast.limitationNote}
+                  </p>
+                </>
+              )}
+            </div>
           </div>
         </div>
       </section>

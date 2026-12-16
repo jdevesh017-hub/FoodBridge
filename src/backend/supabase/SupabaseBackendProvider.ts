@@ -38,6 +38,36 @@ interface RpcOutcome {
 const DONATION_EMBEDDED_SELECT =
   '*,food_safety_assessments(*),food_safety_history(*),donation_private_contacts(*),reservations(*),volunteer_assignments(*),delivery_lifecycle_events(*),discrepancy_reports(*),delivery_receipts(*)';
 
+// Keyset pagination by immutable, unique UUID. The server may cap even a short page.
+// Stop only on an empty page, and never publish a partial result after a failed request.
+type Row = Record<string, unknown>;
+async function readPages(
+  fetchPage: (after?: string) => PromiseLike<{ data: unknown; error: { message: string } | null }>,
+  context: string
+): Promise<Row[]> {
+  const rows: Row[] = [];
+  let cursor: string | undefined;
+  for (;;) {
+    const { data, error } = await fetchPage(cursor);
+    throwIfSupabaseError(error, context);
+    if (!Array.isArray(data)) throw new BackendOperationError(context);
+    if (!data.length) return rows;
+    for (const row of data) {
+      if (!row.id || (cursor && row.id <= cursor)) throw new BackendOperationError('Invalid page order');
+      cursor = row.id;
+      rows.push(row);
+    }
+  }
+}
+
+const ANALYTICS_SELECT = [
+  'id,donor_id,origin,food_category,status,created_at,pickup_window_end',
+  'donor_estimated_kg,measured_kg,pickup_confirmed_kg',
+  'food_safety_assessments(safe_consume_until)',
+  'discrepancy_reports(resolution_status)',
+  'delivery_receipts(id,donation_id,delivered_kg,delivered_at,is_demo_data)',
+].join(',');
+
 function throwIfSupabaseError(
   error: { message: string; code?: string; status?: number; details?: string; hint?: string } | null,
   context: string
@@ -480,25 +510,40 @@ export class SupabaseBackendProvider implements IBackendProvider {
     },
   };
 
+  // Operational history still needs full records for existing receipt and detail modals.
+  private async readDonationHistory(donorId?: string, volunteerHistory = false) {
+    const rows = await readPages(after => {
+      let query = this.client.from('donations').select(DONATION_EMBEDDED_SELECT);
+      if (donorId !== undefined) query = query.eq('donor_id', donorId);
+      if (volunteerHistory) query = query.in('status', ['delivered', 'pickup_failed', 'delivery_issue', 'disputed']);
+      if (after) query = query.gt('id', after);
+      return query.order('id').limit(1000);
+    }, 'Failed to load donation history');
+    const date = volunteerHistory ? 'updatedAt' : 'createdAt';
+    return rows.map(mapSupabaseDonationRow).sort((a, b) => Date.parse(b[date]) - Date.parse(a[date]));
+  }
+
   public readonly donations: IAsyncDonationRepository = {
-    findAll: async () => {
-      const { data, error } = await this.client
-        .from('donations')
-        .select(DONATION_EMBEDDED_SELECT)
-        .order('created_at', { ascending: false });
-      throwIfSupabaseError(error, 'Failed to query donations');
-      return (data || []).map((row) => mapSupabaseDonationRow(row as Record<string, unknown>));
+    findAnalytics: async (role, ownerId) => {
+      const fields = role === 'ngo'
+        ? ANALYTICS_SELECT + ',reservations!inner(ngo_id,status)'
+        : ANALYTICS_SELECT;
+      const rows = await readPages(after => {
+        let query = this.client.from('donations').select(fields).eq('origin', 'user_created');
+        query = role === 'ngo'
+          ? query.eq('reservations.ngo_id', ownerId).in('reservations.status', ['active', 'completed'])
+          : query.eq('donor_id', ownerId);
+        if (after) query = query.gt('id', after);
+        return query.order('id').limit(1000);
+      }, 'Failed to load account analytics');
+      return rows.map(mapSupabaseDonationRow).filter(d =>
+        (role === 'ngo' ? d.reservedByNgoId : d.donorId) === ownerId &&
+        d.origin === 'user_created' && (!d.impactReceipt || d.impactReceipt.isDemoData === false)
+      );
     },
 
-    findByDonorId: async (donorId: string) => {
-      const { data, error } = await this.client
-        .from('donations')
-        .select(DONATION_EMBEDDED_SELECT)
-        .eq('donor_id', donorId)
-        .order('created_at', { ascending: false });
-      throwIfSupabaseError(error, 'Failed to load donor listings');
-      return (data || []).map((row) => mapSupabaseDonationRow(row as Record<string, unknown>));
-    },
+    findAll: async () => this.readDonationHistory(),
+    findByDonorId: async donorId => this.readDonationHistory(donorId),
 
     findById: async (id) => {
       const { data, error } = await this.client
@@ -758,15 +803,8 @@ export class SupabaseBackendProvider implements IBackendProvider {
     },
 
     getMyDeliveryHistory: async (volunteerId) => {
-      const { data, error } = await this.client
-        .from('donations')
-        .select(DONATION_EMBEDDED_SELECT)
-        .in('status', ['delivered', 'pickup_failed', 'delivery_issue', 'disputed'])
-        .order('updated_at', { ascending: false });
-      throwIfSupabaseError(error, 'Failed to fetch delivery history');
-      return (data || [])
-        .map((row) => mapSupabaseDonationRow(row as Record<string, unknown>))
-        .filter((d) => !volunteerId || d.assignedVolunteerId === volunteerId);
+      const history = await this.readDonationHistory(undefined, true);
+      return history.filter((d) => !volunteerId || d.assignedVolunteerId === volunteerId);
     },
 
     acceptTask: async (donationId) => {
@@ -868,13 +906,14 @@ export class SupabaseBackendProvider implements IBackendProvider {
 
   public readonly demands: IAsyncDemandRepository = {
     findByNgoId: async (ngoId) => {
-      const { data, error } = await this.client
-        .from('ngo_demand_requests')
-        .select('*')
-        .eq('ngo_id', ngoId)
-        .order('created_at', { ascending: false });
-      throwIfSupabaseError(error, 'Failed to query NGO demand requests');
-      return (data || []).map((row) => mapSupabaseDemandRow(row as Record<string, unknown>));
+      const rows = await readPages(after => {
+        let query = this.client.from('ngo_demand_requests')
+          .select('id,origin,ngo_id,ngo_name_snapshot,category,requested_daily_kg,servings_target,required_by_date,urgency,status,fulfilled_kg,notes,created_at,updated_at')
+          .eq('ngo_id', ngoId).eq('origin', 'user_created');
+        if (after) query = query.gt('id', after);
+        return query.order('id').limit(1000);
+      }, 'Failed to query NGO demand requests');
+      return rows.map(mapSupabaseDemandRow).sort((a,b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
     },
 
     createAuthorized: async (demand) => {
@@ -962,7 +1001,35 @@ export class SupabaseBackendProvider implements IBackendProvider {
     getPublicImpactSummary: async () => {
       const { data, error } = await this.client.rpc('get_public_impact_summary');
       throwIfSupabaseError(error, 'Failed to read public impact summary');
-      return data as ImpactStatistics;
+      const raw = (data || {}) as Record<string, unknown>;
+      return {
+        totalSurplusKgDiverted: Number(raw.totalSurplusKgDiverted ?? 0),
+        totalMealsRedistributed: Number(raw.totalMealsRedistributed ?? 0),
+        co2EquivalentPreventedKg: Number(raw.co2EquivalentPreventedKg ?? 0),
+        completedRescuesCount: Number(raw.completedRescuesCount ?? 0),
+        participatingDonorsCount: Number(raw.participatingDonorsCount ?? 0),
+        participatingNgosCount: Number(raw.participatingNgosCount ?? 0),
+        activeVolunteersCount: Number(raw.activeVolunteersCount ?? 0),
+      };
+    },
+    getMyImpactSummary: async () => {
+      const { data, error } = await this.client.rpc('get_my_impact_summary');
+      throwIfSupabaseError(error, 'Failed to read account contribution summary');
+      if (!data) return null;
+      const raw = data as Record<string, unknown>;
+      return {
+        ownerId: String(raw.ownerId ?? ''),
+        organizationOrUserName: String(raw.organizationOrUserName ?? ''),
+        role: (raw.role as 'donor' | 'ngo' | 'volunteer') || 'donor',
+        totalKg: Number(raw.totalKg ?? 0),
+        demoKg: Number(raw.demoKg ?? 0),
+        liveKg: Number(raw.liveKg ?? 0),
+        estimatedMeals: Number(raw.estimatedMeals ?? 0),
+        estimatedCo2eKg: Number(raw.estimatedCo2eKg ?? 0),
+        completedDeliveriesCount: Number(raw.completedDeliveriesCount ?? 0),
+        demoDeliveriesCount: Number(raw.demoDeliveriesCount ?? 0),
+        liveDeliveriesCount: Number(raw.liveDeliveriesCount ?? 0),
+      };
     },
   };
 }

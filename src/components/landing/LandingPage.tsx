@@ -1,8 +1,11 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { impactService } from '../../services/impactService';
+import { formatKg } from '../../services/analyticsService';
+import { resolveBackendMode } from '../../backend/config';
+import { getBackendProviderAsync } from '../../backend';
 import { ArrowRight, Building2, HeartHandshake, MapPin, PackagePlus, Truck } from 'lucide-react';
 import { CountUp } from '../common/motion/CountUp';
-import { UserRole } from '../../types';
+import { ImpactStatistics, UserRole } from '../../types';
 
 interface LandingPageProps {
   currentRole?: UserRole;
@@ -15,13 +18,51 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   onNavigate,
   onOpenAuth,
 }) => {
-  const summary = impactService.getCombinedImpactSummary();
-  const demoStats = summary.demoBaseline;
-  const sessionStats = summary.sessionVerified;
+  const isSupabaseMode = resolveBackendMode() === 'supabase';
+  const [liveImpact, setLiveImpact] = useState<ImpactStatistics | null>(null);
+  const [loadingLiveImpact, setLoadingLiveImpact] = useState<boolean>(isSupabaseMode);
+  const [liveImpactError, setLiveImpactError] = useState<string | null>(null);
+  const [impactRetryTick, setImpactRetryTick] = useState(0);
 
-  const totalKg = demoStats.totalSurplusKgDiverted + sessionStats.totalSurplusKgDiverted;
-  const totalMeals = demoStats.totalMealsRedistributed + sessionStats.totalMealsRedistributed;
-  const totalDeliveries = demoStats.completedRescuesCount + sessionStats.completedRescuesCount;
+  useEffect(() => {
+    if (!isSupabaseMode) return;
+    let active = true;
+    setLoadingLiveImpact(true);
+    void getBackendProviderAsync()
+      .then((provider) => provider.publicImpact.getPublicImpactSummary())
+      .then((stats) => {
+        if (!active) return;
+        setLiveImpact(stats);
+        setLiveImpactError(null);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setLiveImpact(null);
+        setLiveImpactError(
+          err instanceof Error ? err.message : 'Unable to load live platform metrics.'
+        );
+      })
+      .finally(() => {
+        if (active) setLoadingLiveImpact(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isSupabaseMode, impactRetryTick]);
+
+  const summary = !isSupabaseMode ? impactService.getCombinedImpactSummary() : null;
+  const demoStats = summary?.demoBaseline;
+  const sessionStats = summary?.sessionVerified;
+
+  const totalKg = isSupabaseMode
+    ? liveImpact?.totalSurplusKgDiverted ?? 0
+    : (demoStats?.totalSurplusKgDiverted ?? 0) + (sessionStats?.totalSurplusKgDiverted ?? 0);
+  const totalMeals = isSupabaseMode
+    ? liveImpact?.totalMealsRedistributed ?? 0
+    : summary!.totalCombinedMeals;
+  const totalDeliveries = isSupabaseMode
+    ? liveImpact?.completedRescuesCount ?? 0
+    : (demoStats?.completedRescuesCount ?? 0) + (sessionStats?.completedRescuesCount ?? 0);
 
   const handleDonateClick = () => {
     if (currentRole === 'donor') {
@@ -119,7 +160,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <div className="sm:pr-6 space-y-1">
               <p className="text-xs font-medium text-[#647C50]">Food Saved</p>
               <p className="font-editorial text-3xl sm:text-4xl font-bold text-[#183D2B] tabular-nums">
-                <CountUp end={totalKg} />{' '}
+                {isSupabaseMode ? (
+                  loadingLiveImpact || liveImpactError ? '—' : formatKg(totalKg)
+                ) : (
+                  <CountUp end={totalKg} />
+                )}{' '}
                 <span className="text-base font-sans font-normal text-[#50544C]">kg</span>
               </p>
             </div>
@@ -127,28 +172,71 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <div className="sm:px-6 space-y-1">
               <p className="text-xs font-medium text-[#647C50]">Meals Provided</p>
               <p className="font-editorial text-3xl sm:text-4xl font-bold text-[#183D2B] tabular-nums">
-                <CountUp end={totalMeals} />
+                {isSupabaseMode ? (
+                  loadingLiveImpact || liveImpactError
+                    ? '—'
+                    : totalMeals.toLocaleString('en-IN')
+                ) : (
+                  <CountUp end={totalMeals} />
+                )}
               </p>
             </div>
 
             <div className="sm:pl-6 space-y-1">
               <p className="text-xs font-medium text-[#647C50]">Completed Deliveries</p>
               <p className="font-editorial text-3xl sm:text-4xl font-bold text-[#183D2B] tabular-nums">
-                <CountUp end={totalDeliveries} />
+                {isSupabaseMode ? (
+                  loadingLiveImpact || liveImpactError
+                    ? '—'
+                    : totalDeliveries.toLocaleString('en-IN')
+                ) : (
+                  <CountUp end={totalDeliveries} />
+                )}
               </p>
             </div>
           </div>
 
           <div className="pt-4 border-t border-[#E2DFD2] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[#50544C]">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-block px-2 py-0.5 rounded bg-[#E8EDE2] text-[#183D2B] font-semibold text-[11px]">
-                Demo Data
-              </span>
-              <span>
-                Totals include {demoStats.totalSurplusKgDiverted.toLocaleString('en-US')} kg of sample pilot data
-                and {sessionStats.totalSurplusKgDiverted.toLocaleString('en-US')} kg from live session deliveries.
-              </span>
-            </div>
+            {isSupabaseMode ? (
+              <div className="flex flex-wrap items-center gap-2">
+                {liveImpactError ? (
+                  <>
+                    <span className="inline-block px-2 py-0.5 rounded bg-red-50 border border-red-200 text-red-900 font-semibold text-[11px]">
+                      Live Data Unavailable
+                    </span>
+                    <span className="text-red-800">{liveImpactError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setImpactRetryTick((n) => n + 1)}
+                      className="font-semibold text-[#183D2B] underline cursor-pointer"
+                    >
+                      Retry
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <span className="inline-block px-2 py-0.5 rounded bg-[#E8EDE2] text-[#183D2B] font-semibold text-[11px]">
+                      Live Data
+                    </span>
+                    <span>
+                      {loadingLiveImpact
+                        ? 'Loading NGO-confirmed deliveries from live platform records...'
+                        : 'Showing verified NGO-confirmed deliveries from live platform records (350 g/meal illustrative estimate).'}
+                    </span>
+                  </>
+                )}
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-block px-2 py-0.5 rounded bg-[#E8EDE2] text-[#183D2B] font-semibold text-[11px]">
+                  Demo Data
+                </span>
+                <span>
+                  Totals include {(demoStats?.totalSurplusKgDiverted ?? 0).toLocaleString('en-US')} kg of sample pilot data
+                  and {(sessionStats?.totalSurplusKgDiverted ?? 0).toLocaleString('en-US')} kg from live session deliveries.
+                </span>
+              </div>
+            )}
             <button
               type="button"
               onClick={() => onNavigate('impact')}

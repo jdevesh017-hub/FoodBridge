@@ -10,57 +10,15 @@ import { FoodCategory, FoodDonation, ImpactStatistics, UserProfile, WasteIntelli
 import { DEMO_BASELINE_STATS } from './seedData';
 import { donationRepository } from '../repositories';
 
-/** Standard portion assumption: 350 g (0.35 kg) per estimated meal portion */
-export const MEAL_PORTION_KG = 0.35;
-
-/** Illustrative landfill-diversion estimation factor (kg CO2e per kg edible food) */
-export const CO2E_ILLUSTRATIVE_FACTOR = 2.5;
+import {
+  confirmedDeliveries, estimateCo2eFromKg, estimateMealsFromKg, getConfirmedDeliveredKg,
+} from './confirmedDelivery';
+export {
+  MEAL_PORTION_KG, CO2_PER_KG_FOOD as CO2E_ILLUSTRATIVE_FACTOR, estimateCo2eFromKg, estimateMealsFromKg,
+} from './confirmedDelivery';
 
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
-}
-
-export function estimateMealsFromKg(kg: number): number {
-  if (!Number.isFinite(kg) || kg <= 0) return 0;
-  return Math.round(kg / MEAL_PORTION_KG);
-}
-
-export function estimateCo2eFromKg(kg: number): number {
-  if (!Number.isFinite(kg) || kg <= 0) return 0;
-  return round2(kg * CO2E_ILLUSTRATIVE_FACTOR);
-}
-
-function getConfirmedDeliveredKg(donation: FoodDonation): number {
-  return (
-    donation.quantity.deliveredKg ??
-    donation.quantity.pickupConfirmedKg ??
-    donation.quantity.measuredKg ??
-    donation.quantity.donorEstimatedKg ??
-    0
-  );
-}
-
-function isEligibleCompletedDelivery(donation: FoodDonation): boolean {
-  return donation.status === 'delivered' && !donation.discrepancyReport;
-}
-
-function deduplicateCompletedDonations(donations: FoodDonation[]): FoodDonation[] {
-  const seenDonationIds = new Set<string>();
-  const seenReceiptIds = new Set<string>();
-  const unique: FoodDonation[] = [];
-
-  for (const donation of donations) {
-    if (!isEligibleCompletedDelivery(donation)) continue;
-    if (seenDonationIds.has(donation.id)) continue;
-    const receiptId = donation.impactReceipt?.receiptId;
-    if (receiptId && seenReceiptIds.has(receiptId)) continue;
-
-    seenDonationIds.add(donation.id);
-    if (receiptId) seenReceiptIds.add(receiptId);
-    unique.push(donation);
-  }
-
-  return unique;
 }
 
 export interface AccountContributionSummary {
@@ -83,7 +41,7 @@ export class ImpactService {
    */
   public getUserSessionVerifiedImpact(): ImpactStatistics {
     const allDonations = donationRepository.findAll();
-    const liveCompleted = deduplicateCompletedDonations(
+    const liveCompleted = confirmedDeliveries(
       allDonations.filter((d) => d.origin === 'user_created')
     );
 
@@ -159,7 +117,7 @@ export class ImpactService {
       return d.assignedVolunteerId === user.id;
     });
 
-    const completed = deduplicateCompletedDonations(scoped);
+    const completed = confirmedDeliveries(scoped);
     let totalKg = 0;
     let demoKg = 0;
     let liveKg = 0;

@@ -1,3 +1,4 @@
+import { confirmedDeliveries, getConfirmedDeliveredKg, estimateMealsFromKg } from '../../services/confirmedDelivery';
 import React, { useEffect, useRef, useState } from 'react';
 import { volunteerService, calculateDistanceKm } from '../../services/volunteerService';
 import { resolveBackendMode } from '../../backend/config';
@@ -440,16 +441,13 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
   }, [isSupabaseMode, myAssignments.length, onActiveCountChange]);
 
   // Only count verified completed ('delivered') records as completed deliveries / food delivered
-  const verifiedCompletedDeliveries = deliveryHistory.filter((d) => d.status === 'delivered');
-  const totalFoodDeliveredKg = verifiedCompletedDeliveries.reduce((acc, d) => acc + getEffectiveKg(d), 0);
-  const totalMealsDelivered = verifiedCompletedDeliveries.reduce(
-    (acc, d) => acc + (d.impactReceipt?.mealsProvided || d.quantity.servingsEstimate || 0),
-    0
-  );
+  const verifiedCompletedDeliveries = confirmedDeliveries(deliveryHistory, isSupabaseMode);
+  const totalFoodDeliveredKg = verifiedCompletedDeliveries.reduce((acc, d) => acc + getConfirmedDeliveredKg(d), 0);
+  const totalMealsDelivered = estimateMealsFromKg(totalFoodDeliveredKg);
 
   const demoDeliveredKg = verifiedCompletedDeliveries
     .filter((d) => d.origin === 'curated_demo')
-    .reduce((acc, d) => acc + getEffectiveKg(d), 0);
+    .reduce((acc, d) => acc + getConfirmedDeliveredKg(d), 0);
   const actualDeliveredKg = totalFoodDeliveredKg - demoDeliveredKg;
   const hasDemoRecords =
     Boolean(user?.isDemoUser) ||

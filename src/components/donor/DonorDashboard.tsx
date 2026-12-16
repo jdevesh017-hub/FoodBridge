@@ -1,3 +1,4 @@
+import { confirmedDeliveries, getConfirmedDeliveredKg } from '../../services/confirmedDelivery';
 import React, { useState, useEffect, useRef } from 'react';
 import { donationService } from '../../services/donationService';
 import { resolveBackendMode } from '../../backend/config';
@@ -286,18 +287,18 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
   // Sliced collections
   const activeDonations = myDonations.filter((d) => ACTIVE_STATUSES.includes(d.status));
   const historyDonations = myDonations.filter((d) => HISTORY_STATUSES.includes(d.status));
-  const deliveredDonations = myDonations.filter((d) => d.status === 'delivered');
+  const deliveredDonations = confirmedDeliveries(myDonations, isSupabaseMode);
 
   // Metrics (accurately derived from existing data, clearly separating demo vs actual)
   const activeCount = activeDonations.length;
   const pendingPickups = myDonations.filter((d) => ['reserved', 'assigned', 'arrived_at_donor'].includes(d.status)).length;
-  const foodSavedKg = deliveredDonations.reduce((acc, d) => acc + getEffectiveKg(d), 0);
+  const foodSavedKg = deliveredDonations.reduce((acc, d) => acc + getConfirmedDeliveredKg(d), 0);
   const demoFoodSavedKg = deliveredDonations
     .filter((d) => d.origin === 'curated_demo')
-    .reduce((acc, d) => acc + getEffectiveKg(d), 0);
+    .reduce((acc, d) => acc + getConfirmedDeliveredKg(d), 0);
   const actualFoodSavedKg = deliveredDonations
     .filter((d) => d.origin === 'user_created')
-    .reduce((acc, d) => acc + getEffectiveKg(d), 0);
+    .reduce((acc, d) => acc + getConfirmedDeliveredKg(d), 0);
   const hasDemoRecords = Boolean(user?.isDemoUser) || myDonations.some((d) => d.origin === 'curated_demo');
 
   const openEditPage = (donation: FoodDonation) => {

@@ -183,7 +183,7 @@ export function mapSupabaseDonationRow(row: Record<string, any>): FoodDonation {
     assignedVolunteerId: effectiveAssignment?.volunteer_id,
     assignedVolunteerName: effectiveAssignment?.volunteer_name_snapshot,
     volunteerPhone: effectiveAssignment?.volunteer_phone_snapshot ?? undefined,
-    discrepancyReport: discrepancyRow
+    discrepancyReport: discrepancyRow && (discrepancyRow.resolution_status ?? 'open') === 'open'
       ? {
           reportedAt: discrepancyRow.reported_at,
           reportedByRole: discrepancyRow.reported_by_role,
@@ -195,6 +195,7 @@ export function mapSupabaseDonationRow(row: Record<string, any>): FoodDonation {
       : undefined,
     impactReceipt: receiptRow
       ? {
+          isDemoData: receiptRow.is_demo_data,
           receiptId: receiptRow.receipt_code || receiptRow.id,
           donationId: receiptRow.donation_id,
           deliveredAt: receiptRow.delivered_at,
@@ -204,7 +205,7 @@ export function mapSupabaseDonationRow(row: Record<string, any>): FoodDonation {
           foodName: receiptRow.food_name_snapshot,
           donorEstimatedKg: toNum(receiptRow.donor_estimated_kg) ?? donorEstimatedKg,
           pickupConfirmedKg: toNum(receiptRow.pickup_confirmed_kg) ?? donorEstimatedKg,
-          deliveredKg: toNum(receiptRow.delivered_kg) ?? donorEstimatedKg,
+          deliveredKg: toNum(receiptRow.delivered_kg) ?? 0,
           mealsProvided: Number(receiptRow.estimated_meals ?? 0),
           co2PreventedKg: round2(toNum(receiptRow.estimated_co2e_kg) ?? 0),
           fssaiRuleCitation: receiptRow.fssai_rule_citation || safety.fssaiRuleCitation,

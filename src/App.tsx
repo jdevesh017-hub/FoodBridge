@@ -783,13 +783,7 @@ export default function App() {
   const renderSupabaseStatusBanner = () => {
     if (!isSupabaseMode || !session.profile || currentView === 'account_status') return null;
     const isVerified = session.profile.verified;
-    if (
-      isVerified &&
-      (isDonorView(currentView) ||
-        isNgoView(currentView) ||
-        isVolunteerView(currentView) ||
-        (session.role === 'ngo' && currentView === 'intelligence'))
-    ) {
+    if (isVerified) {
       return null;
     }
 
@@ -905,6 +899,7 @@ export default function App() {
           <>
             {renderSupabaseStatusBanner()}
             <DonorDashboard
+              key={session.profile?.id}
               user={session.profile}
               initialTab={
                 currentView === 'donor_create'
@@ -929,6 +924,7 @@ export default function App() {
           <>
             {renderSupabaseStatusBanner()}
             <NgoDashboard
+              key={session.profile?.id}
               user={session.profile}
               initialTab={
                 currentView === 'ngo_discover'
@@ -954,6 +950,7 @@ export default function App() {
           <>
             {renderSupabaseStatusBanner()}
             <VolunteerDashboard
+              key={session.profile?.id}
               user={session.profile}
               initialTab={
                 currentView === 'volunteer_available'

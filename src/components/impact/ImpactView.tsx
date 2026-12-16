@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Award,
   Building2,
   ChevronDown,
@@ -10,6 +11,7 @@ import {
   Truck,
 } from 'lucide-react';
 import {
+  AccountContributionSummary,
   CO2E_ILLUSTRATIVE_FACTOR,
   MEAL_PORTION_KG,
   estimateCo2eFromKg,
@@ -40,7 +42,11 @@ const ZERO_LIVE_IMPACT: ImpactStatistics = {
   co2EquivalentPreventedKg: 0,
 };
 
-export const ImpactView: React.FC<ImpactViewProps> = ({
+export const ImpactView: React.FC<ImpactViewProps> = props => (
+  <ImpactViewContent key={JSON.stringify([props.currentRole, props.currentUser?.id])} {...props} />
+);
+
+const ImpactViewContent: React.FC<ImpactViewProps> = ({
   currentUser = null,
   currentRole = 'public',
   onNavigate,
@@ -51,61 +57,97 @@ export const ImpactView: React.FC<ImpactViewProps> = ({
   );
   const [methodologyOpen, setMethodologyOpen] = useState(false);
   const [remoteLiveSummary, setRemoteLiveSummary] = useState<ImpactStatistics>(ZERO_LIVE_IMPACT);
+  const [remoteAccountSummary, setRemoteAccountSummary] =
+    useState<AccountContributionSummary | null>(null);
+  const [loadingRemote, setLoadingRemote] = useState<boolean>(isSupabaseMode);
+  const [remoteError, setRemoteError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const loadSeqRef = useRef(0);
+
+  const isAuthenticated =
+    Boolean(currentUser?.id) && currentUser?.role === currentRole &&
+    (currentRole === 'donor' || currentRole === 'ngo' || currentRole === 'volunteer');
+  const currentUserId = isAuthenticated ? currentUser?.id || '' : '';
 
   useEffect(() => {
     if (!isSupabaseMode) return;
-    let active = true;
+    setRemoteAccountSummary(null);
+    setRemoteError(null);
+    setLoadingRemote(true);
+
+    const seq = ++loadSeqRef.current;
     void getBackendProviderAsync()
-      .then((provider) => provider.publicImpact.getPublicImpactSummary())
-      .then((res) => {
-        if (active) setRemoteLiveSummary(res);
+      .then((provider) =>
+        Promise.all([
+          provider.publicImpact.getPublicImpactSummary(),
+          currentUserId && provider.publicImpact.getMyImpactSummary
+            ? provider.publicImpact.getMyImpactSummary()
+            : Promise.resolve(null),
+        ])
+      )
+      .then(([pubStats, acctStats]) => {
+        if (loadSeqRef.current !== seq) return;
+        setRemoteLiveSummary(pubStats);
+        if (acctStats && (acctStats.ownerId !== currentUserId || acctStats.role !== currentRole)) {
+          throw new Error('Account changed while loading impact. Please retry.');
+        }
+        setRemoteAccountSummary(acctStats);
+        setRemoteError(null);
       })
-      .catch(() => {
-        // Keep zero summary on read failure rather than mixing local demo data
+      .catch((err) => {
+        if (loadSeqRef.current !== seq) return;
+        setRemoteLiveSummary(ZERO_LIVE_IMPACT);
+        setRemoteAccountSummary(null);
+        setRemoteError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to load platform impact data from FoodBridge servers.'
+        );
+      })
+      .finally(() => {
+        if (loadSeqRef.current === seq) {
+          setLoadingRemote(false);
+        }
       });
-    return () => {
-      active = false;
-    };
-  }, [isSupabaseMode]);
+    return () => { ++loadSeqRef.current; };
+  }, [isSupabaseMode, currentUserId, currentRole, reloadNonce]);
 
-  const summary = impactService.getCombinedImpactSummary();
-  const demo = isSupabaseMode ? ZERO_LIVE_IMPACT : summary.demoBaseline;
-  const live = isSupabaseMode ? remoteLiveSummary : summary.sessionVerified;
+  const summary = !isSupabaseMode ? impactService.getCombinedImpactSummary() : null;
+  const demo = isSupabaseMode || !summary ? ZERO_LIVE_IMPACT : summary.demoBaseline;
+  const live = isSupabaseMode ? remoteLiveSummary : summary!.sessionVerified;
 
-  const isAuthenticated =
-    Boolean(currentUser) &&
-    (currentRole === 'donor' || currentRole === 'ngo' || currentRole === 'volunteer');
+  const accountSummary = isSupabaseMode
+    ? remoteAccountSummary
+    : isAuthenticated && currentUser
+    ? impactService.getAccountContributionSummary(currentUser)
+    : null;
 
-  const accountSummary =
-    !isSupabaseMode && isAuthenticated && currentUser
-      ? impactService.getAccountContributionSummary(currentUser)
-      : null;
-
-  const activeStats =
-    sourceFilter === 'demo'
-      ? demo
-      : sourceFilter === 'live'
-      ? live
-      : {
-          totalSurplusKgDiverted: summary.totalCombinedKg,
-          totalMealsRedistributed: summary.totalCombinedMeals,
-          completedRescuesCount: summary.totalCombinedDeliveries,
-          participatingDonorsCount:
-            demo.participatingDonorsCount + live.participatingDonorsCount,
-          participatingNgosCount: demo.participatingNgosCount + live.participatingNgosCount,
-          activeVolunteersCount: demo.activeVolunteersCount + live.activeVolunteersCount,
-          co2EquivalentPreventedKg: summary.totalCombinedCo2eKg,
-        };
+  const activeStats = isSupabaseMode
+    ? live
+    : sourceFilter === 'demo'
+    ? demo
+    : sourceFilter === 'live'
+    ? live
+    : {
+        totalSurplusKgDiverted: summary!.totalCombinedKg,
+        totalMealsRedistributed: summary!.totalCombinedMeals,
+        completedRescuesCount: summary!.totalCombinedDeliveries,
+        participatingDonorsCount:
+          demo.participatingDonorsCount + live.participatingDonorsCount,
+        participatingNgosCount: demo.participatingNgosCount + live.participatingNgosCount,
+        activeVolunteersCount: demo.activeVolunteersCount + live.activeVolunteersCount,
+        co2EquivalentPreventedKg: summary!.totalCombinedCo2eKg,
+      };
 
   const filteredAccountMetrics = accountSummary
-    ? sourceFilter === 'demo'
+    ? !isSupabaseMode && sourceFilter === 'demo'
       ? {
           kg: accountSummary.demoKg,
           meals: estimateMealsFromKg(accountSummary.demoKg),
           co2eKg: estimateCo2eFromKg(accountSummary.demoKg),
           deliveries: accountSummary.demoDeliveriesCount,
         }
-      : sourceFilter === 'live'
+      : !isSupabaseMode && sourceFilter === 'live'
       ? {
           kg: accountSummary.liveKg,
           meals: estimateMealsFromKg(accountSummary.liveKg),
@@ -131,66 +173,113 @@ export const ImpactView: React.FC<ImpactViewProps> = ({
             Our Impact
           </h1>
           <p className="text-sm text-[#50544C] max-w-2xl">
-            Platform-wide surplus redistribution totals from NGO-confirmed completed deliveries,
-            with clear separation between demonstration pilot records and live session records.
+            {isSupabaseMode
+              ? 'Platform-wide surplus redistribution totals aggregated strictly from verified NGO-confirmed delivery receipts.'
+              : 'Platform-wide surplus redistribution totals from NGO-confirmed completed deliveries, with clear separation between demonstration pilot records and live session records.'}
           </p>
         </div>
 
-        {/* Clear Demo Data / Live Records / Combined Filters */}
-        <div
-          role="group"
-          aria-label="Impact data source filter"
-          className="inline-flex flex-wrap items-center gap-1 bg-[#E8EDE2] p-1 rounded-lg text-xs self-start md:self-auto w-fit max-w-full"
-        >
-          {(
-            [
-              { id: 'combined', label: 'Combined' },
-              { id: 'demo', label: 'Demo Data' },
-              { id: 'live', label: `Live Records (${live.completedRescuesCount})` },
-            ] as const
-          ).map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              onClick={() => setSourceFilter(opt.id)}
-              aria-pressed={sourceFilter === opt.id}
-              className={`px-3 py-1.5 rounded-md font-semibold transition-colors whitespace-nowrap min-h-[36px] cursor-pointer ${
-                sourceFilter === opt.id
-                  ? 'bg-white text-[#183D2B]'
-                  : 'text-[#50544C] hover:text-[#252923]'
-              }`}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
+        {/* Source Filter (local_demo) or Live Data Indicator (supabase) */}
+        {isSupabaseMode ? (
+          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#E8EDE2] text-[#183D2B] text-xs font-semibold self-start md:self-auto">
+            <span>Live Platform Data</span>
+            {!loadingRemote && !remoteError && (
+              <span className="font-mono">({live.completedRescuesCount})</span>
+            )}
+          </div>
+        ) : (
+          <div
+            role="group"
+            aria-label="Impact data source filter"
+            className="inline-flex flex-wrap items-center gap-1 bg-[#E8EDE2] p-1 rounded-lg text-xs self-start md:self-auto w-fit max-w-full"
+          >
+            {(
+              [
+                { id: 'combined', label: 'Combined' },
+                { id: 'demo', label: 'Demo Data' },
+                { id: 'live', label: `Live Records (${live.completedRescuesCount})` },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setSourceFilter(opt.id)}
+                aria-pressed={sourceFilter === opt.id}
+                className={`px-3 py-1.5 rounded-md font-semibold transition-colors whitespace-nowrap min-h-[36px] cursor-pointer ${
+                  sourceFilter === opt.id
+                    ? 'bg-white text-[#183D2B]'
+                    : 'text-[#50544C] hover:text-[#252923]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* Explicit Scope + Source Disclosure Banner */}
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#50544C]">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-block px-2 py-0.5 rounded bg-[#E8EDE2] text-[#183D2B] font-semibold text-[11px]">
-            {sourceFilter === 'demo'
-              ? 'Demo Data'
-              : sourceFilter === 'live'
-              ? 'Live Records'
-              : 'Platform-Wide · Combined Breakdown'}
-          </span>
-          {sourceFilter === 'combined' && (
-            <span>
-              Includes {formatKg(demo.totalSurplusKgDiverted)} kg from demonstration pilot records
-              and {formatKg(live.totalSurplusKgDiverted)} kg from live NGO-confirmed deliveries.
-            </span>
-          )}
-          {sourceFilter === 'demo' && (
-            <span>Showing illustrative pilot baseline records only (excluded from live records).</span>
-          )}
-          {sourceFilter === 'live' && (
-            <span>Showing NGO-confirmed completed deliveries created in this browser session.</span>
-          )}
+      {isSupabaseMode && loadingRemote ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className="bg-white border border-[#E2DFD2] rounded-xl p-8 flex flex-col items-center justify-center gap-3"
+        >
+          <div className="w-7 h-7 border-2 border-[#183D2B]/20 border-t-[#183D2B] rounded-full animate-spin" />
+          <p className="text-sm text-[#50544C]">Loading verified platform impact metrics...</p>
         </div>
-        <span className="text-[11px]">Scope: Platform-wide aggregate</span>
-      </div>
+      ) : isSupabaseMode && remoteError ? (
+        <div
+          role="alert"
+          className="bg-white border border-red-200 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+        >
+          <div className="flex items-start gap-3">
+            <AlertCircle className="w-5 h-5 text-red-700 shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="space-y-1">
+              <p className="text-sm font-semibold text-red-900">Unable to load Our Impact</p>
+              <p className="text-xs text-red-800">{remoteError}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setReloadNonce((n) => n + 1)}
+            className="min-h-[40px] px-4 py-2 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] rounded-lg shrink-0 cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      ) : (
+        <>
+          {/* Explicit Scope + Source Disclosure Banner */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#50544C]">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-block px-2 py-0.5 rounded bg-[#E8EDE2] text-[#183D2B] font-semibold text-[11px]">
+                {isSupabaseMode
+                  ? 'Live Platform Data'
+                  : sourceFilter === 'demo'
+                  ? 'Demo Data'
+                  : sourceFilter === 'live'
+                  ? 'Live Records'
+                  : 'Platform-Wide · Combined Breakdown'}
+              </span>
+              {!isSupabaseMode && sourceFilter === 'combined' && (
+                <span>
+                  Includes {formatKg(demo.totalSurplusKgDiverted)} kg from demonstration pilot records
+                  and {formatKg(live.totalSurplusKgDiverted)} kg from live NGO-confirmed deliveries.
+                </span>
+              )}
+              {!isSupabaseMode && sourceFilter === 'demo' && (
+                <span>Showing illustrative pilot baseline records only (excluded from live records).</span>
+              )}
+              {(isSupabaseMode || sourceFilter === 'live') && (
+                <span>
+                  {isSupabaseMode
+                    ? 'Showing verified NGO-confirmed deliveries from live platform records.'
+                    : 'Showing NGO-confirmed completed deliveries created in this browser session.'}
+                </span>
+              )}
+            </div>
+            <span className="text-[11px]">Scope: Platform-wide aggregate</span>
+          </div>
 
       {/* Live Empty State OR Four Primary Impact Metric Cards */}
       {isLiveEmpty ? (
@@ -338,7 +427,7 @@ export const ImpactView: React.FC<ImpactViewProps> = ({
                 </div>
               </div>
 
-              {sourceFilter === 'combined' && (
+              {!isSupabaseMode && sourceFilter === 'combined' && (
                 <p className="text-[11px] text-[#50544C]">
                   Account breakdown: {formatKg(accountSummary.demoKg)} kg from demonstration records
                   ({accountSummary.demoDeliveriesCount}) and {formatKg(accountSummary.liveKg)} kg
@@ -364,7 +453,7 @@ export const ImpactView: React.FC<ImpactViewProps> = ({
             <p className="font-editorial text-2xl sm:text-3xl font-bold tabular-nums">
               {activeStats.participatingDonorsCount.toLocaleString('en-IN')}
             </p>
-            <p className="text-xs text-[#50544C]">Kitchens, bakeries, hotels, and canteens</p>
+            <p className="text-xs text-[#50544C]">Donors with completed handovers</p>
           </div>
 
           <div className="space-y-1">
@@ -375,7 +464,7 @@ export const ImpactView: React.FC<ImpactViewProps> = ({
             <p className="font-editorial text-2xl sm:text-3xl font-bold tabular-nums">
               {activeStats.participatingNgosCount.toLocaleString('en-IN')}
             </p>
-            <p className="text-xs text-[#50544C]">Community shelters and meal distribution kitchens</p>
+            <p className="text-xs text-[#50544C]">NGOs confirming completed receipts</p>
           </div>
 
           <div className="space-y-1">
@@ -386,13 +475,14 @@ export const ImpactView: React.FC<ImpactViewProps> = ({
             <p className="font-editorial text-2xl sm:text-3xl font-bold tabular-nums">
               {activeStats.activeVolunteersCount.toLocaleString('en-IN')}
             </p>
-            <p className="text-xs text-[#50544C]">Registered volunteer delivery drivers</p>
+            <p className="text-xs text-[#50544C]">Volunteers with completed rescues</p>
           </div>
         </div>
 
         <p className="text-[11px] text-[#50544C] border-t border-[#D3DECD] pt-3">
-          Participant counts reflect unique donor, NGO, and volunteer IDs tied to NGO-confirmed
-          completed deliveries (for Live Records) alongside the static pilot demonstration baseline.
+          {isSupabaseMode
+            ? 'Participant counts reflect unique Donor, NGO, and Volunteer accounts with at least one NGO-confirmed completed rescue (distinct from total registered accounts).'
+            : 'Participant counts reflect unique donor, NGO, and volunteer IDs tied to NGO-confirmed completed deliveries (for Live Records) alongside the static pilot demonstration baseline.'}
         </p>
       </section>
 
@@ -443,6 +533,8 @@ export const ImpactView: React.FC<ImpactViewProps> = ({
           </div>
         )}
       </section>
+        </>
+      )}
     </div>
   );
 };

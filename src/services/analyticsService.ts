@@ -4,9 +4,8 @@
  * calculations, and traceable rule-based planning recommendations.
  *
  * Accounting Principles:
- * - Calculations derive strictly from actual stored records (localStorage in prototype).
- * - Organization scope (donorId / ngoId) and role access checks are enforced in service queries.
- *   Note: Client-side localStorage cannot enforce production-grade server authorization.
+ * - Supabase screens pass scoped records. Only local_demo reads local repositories.
+ * - Client filtering complements PostgreSQL RLS and account-scoped RPCs.
  * - Full numeric precision is retained during accumulation; rounding occurs only on formatted output.
  * - Daily NGO demand targets are compared strictly against the matching 24-hour confirmed intake
  *   period; multi-day historical deliveries are reported separately.
@@ -31,8 +30,12 @@ import {
 } from '../types';
 import { demandRepository, donationRepository } from '../repositories';
 
-export const MEAL_PORTION_KG = 0.35; // 350 g illustrative meal-portion conversion factor
-export const CO2_PER_KG_FOOD = 2.5; // 2.5 kg CO2e/kg illustrative landfill-diversion estimation factor
+import {
+  DAY_MS, IST_OFFSET_MS, confirmedDeliveries, estimateCo2eFromKg, estimateMealsFromKg,
+  getConfirmedDeliveredKg, getDeliveredTimestampMs, isActiveDemand, isConfirmedDelivery,
+  isExpiredBeforePickup, reportingDay, reportingDayNumber, uniqueDonations,
+} from './confirmedDelivery';
+export { MEAL_PORTION_KG, CO2_PER_KG_FOOD } from './confirmedDelivery';
 
 export const ALL_FOOD_CATEGORIES: FoodCategory[] = [
   'prepared_meals',
@@ -77,22 +80,6 @@ function getNominalSurplusKg(d: FoodDonation): number {
   return d.quantity.measuredKg ?? d.quantity.donorEstimatedKg ?? 0;
 }
 
-function getConfirmedDeliveredKg(d: FoodDonation): number {
-  return (
-    d.quantity.deliveredKg ??
-    d.quantity.pickupConfirmedKg ??
-    d.quantity.measuredKg ??
-    d.quantity.donorEstimatedKg ??
-    0
-  );
-}
-
-function getDeliveredTimestampMs(d: FoodDonation): number {
-  const deliveredEntry = d.timeline.find((t) => t.status === 'delivered');
-  const raw = deliveredEntry?.timestamp || d.updatedAt || d.createdAt;
-  return new Date(raw).getTime();
-}
-
 export function isDemoDemandRecord(d: NgoDemandRequest): boolean {
   if (d.origin) {
     return d.origin === 'curated_demo';
@@ -130,6 +117,46 @@ export interface NgoSupplyDemandSummary {
   liveDemandKg: number;
 }
 
+export interface DonorPipelineSummary {
+  offeredKg: number;
+  offeredCount: number;
+  pickedUpInTransitKg: number;
+  confirmedReceivedKg: number;
+  completedDeliveriesCount: number;
+  expiredOrFailedKg: number;
+  expiredOrFailedCount: number;
+  cancelledByDonorKg: number;
+  cancelledByDonorCount: number;
+  estimatedMeals: number;
+  estimatedCo2eKg: number;
+  includesDemoData: boolean;
+  demoSurplusKg: number;
+  liveSurplusKg: number;
+}
+
+export interface PeriodTrendBucket {
+  label: string;
+  rangeNote: string;
+  recordedKg: number;
+  deliveredKg: number;
+  recordsCount: number;
+  activeDaysCount: number;
+  isPartialPeriod: boolean;
+}
+
+export interface ExplainableForecastSummary {
+  hasSufficientData: boolean;
+  recordCount: number;
+  distinctDaysCount: number;
+  minimumRecordsRequired: number;
+  minimumDaysRequired: number;
+  projectedDailyAvgKg: number | null;
+  projectedWeeklyKg: number | null;
+  topCategory: FoodCategory | null;
+  basisDescription: string;
+  limitationNote: string;
+}
+
 export interface NgoHistoricalReceiptsSummary {
   timeRange: AnalyticsTimeRange;
   totalReceivedKg: number;
@@ -152,7 +179,7 @@ export class AnalyticsService {
     actorProfile: UserProfile | null,
     requestedOptions?: Partial<AnalyticsFilterOptions>
   ): { authorized: boolean; filter?: AnalyticsFilterOptions; error?: string } {
-    if (actorRole === 'public' || actorRole === 'volunteer' || !actorProfile?.id) {
+    if (actorProfile?.role !== actorRole || actorRole === 'public' || actorRole === 'volunteer' || !actorProfile?.id) {
       return {
         authorized: false,
         error: 'Analytics access is restricted to signed-in donor and NGO organizations.',
@@ -194,34 +221,18 @@ export class AnalyticsService {
    */
   public filterDonations(
     donations: FoodDonation[],
-    options?: Partial<AnalyticsFilterOptions>
+    options?: Partial<AnalyticsFilterOptions>,
+    byReceipt = false
   ): FoodDonation[] {
-    if (!options) return donations;
-
+    options ??= {};
     const now = Date.now();
-    let cutoffMs = 0;
-
-    switch (options.timeRange) {
-      case '7d':
-        cutoffMs = now - 7 * 24 * 60 * 60 * 1000;
-        break;
-      case '30d':
-        cutoffMs = now - 30 * 24 * 60 * 60 * 1000;
-        break;
-      case '90d':
-        cutoffMs = now - 90 * 24 * 60 * 60 * 1000;
-        break;
-      case 'all':
-      default:
-        cutoffMs = 0;
-        break;
-    }
-
-    return donations.filter((d) => {
-      if (cutoffMs > 0) {
-        const dTime = new Date(d.createdAt).getTime();
-        if (Number.isNaN(dTime) || dTime < cutoffMs) return false;
-      }
+    const days = { '7d': 7, '30d': 30, '90d': 90, all: Infinity }[options.timeRange ?? 'all'];
+    const cutoffMs = now - days * DAY_MS;
+    return uniqueDonations(donations.filter((d) => {
+      const eventTime = byReceipt ? getDeliveredTimestampMs(d) : Date.parse(d.createdAt);
+      if (!(eventTime >= cutoffMs && eventTime <= now)) return false;
+      if (byReceipt && !isConfirmedDelivery(d, now, eventTime)) return false;
+      if (options.origin === 'user_created' && d.impactReceipt?.isDemoData) return false;
 
       if (options.category && options.category !== 'all' && d.foodCategory !== options.category) {
         return false;
@@ -248,16 +259,22 @@ export class AnalyticsService {
       }
 
       return true;
-    });
+    }));
   }
 
   /**
    * Calculates core Food Waste Overview KPIs from a consistent donation cohort.
    * Recovery Rate = (Confirmed delivered kg across cohort) / (Valid logged surplus kg across cohort).
    */
-  public getFoodWasteKpis(options?: Partial<AnalyticsFilterOptions>): FoodWasteKpis {
-    const rawDonations = donationRepository.findAll();
-    const filtered = this.filterDonations(rawDonations, options);
+  public getFoodWasteKpis(
+    options?: Partial<AnalyticsFilterOptions>,
+    sourceDonations?: FoodDonation[]
+  ): FoodWasteKpis {
+    const rawDonations = sourceDonations ?? donationRepository.findAll();
+    return this.summarizeKpis(this.filterDonations(rawDonations, options));
+  }
+
+  private summarizeKpis(filtered: FoodDonation[]): FoodWasteKpis {
 
     if (filtered.length === 0) {
       return {
@@ -298,6 +315,7 @@ export class AnalyticsService {
         validCohortRecords++;
       }
 
+      if (isExpiredBeforePickup(d)) return;
       if (d.status === 'available') {
         availableKg += nominalKg;
       } else if (d.status === 'reserved') {
@@ -310,7 +328,7 @@ export class AnalyticsService {
         d.status === 'awaiting_ngo_confirmation'
       ) {
         pickedUpKg += d.quantity.pickupConfirmedKg ?? nominalKg;
-      } else if (d.status === 'delivered') {
+      } else if (isConfirmedDelivery(d)) {
         completedDeliveriesCount++;
         totalDeliveredKg += getConfirmedDeliveredKg(d);
 
@@ -366,10 +384,14 @@ export class AnalyticsService {
    * Computes category-wise surplus quantities and redistribution status.
    */
   public getCategoryAnalysis(
-    options?: Partial<AnalyticsFilterOptions>
+    options?: Partial<AnalyticsFilterOptions>,
+    sourceDonations?: FoodDonation[]
   ): CategorySurplusBreakdown[] {
-    const rawDonations = donationRepository.findAll();
-    const filtered = this.filterDonations(rawDonations, options);
+    const rawDonations = sourceDonations ?? donationRepository.findAll();
+    return this.summarizeCategories(this.filterDonations(rawDonations, options));
+  }
+
+  private summarizeCategories(filtered: FoodDonation[]): CategorySurplusBreakdown[] {
 
     const categoryMap: Record<FoodCategory, { recorded: number; delivered: number; pending: number }> = {
       prepared_meals: { recorded: 0, delivered: 0, pending: 0 },
@@ -391,9 +413,9 @@ export class AnalyticsService {
         grandTotalRecorded += weight;
       }
 
-      if (d.status === 'delivered') {
+      if (isConfirmedDelivery(d)) {
         bucket.delivered += getConfirmedDeliveredKg(d);
-      } else if (PENDING_PIPELINE_STATUSES.includes(d.status)) {
+      } else if (PENDING_PIPELINE_STATUSES.includes(d.status) && !isExpiredBeforePickup(d)) {
         bucket.pending += weight;
       }
     });
@@ -418,64 +440,32 @@ export class AnalyticsService {
    */
   public getDailyTrends(
     days = 10,
-    options?: Partial<AnalyticsFilterOptions>
+    options?: Partial<AnalyticsFilterOptions>,
+    sourceDonations?: FoodDonation[]
   ): DailyTrendPoint[] {
-    const rawDonations = donationRepository.findAll();
-    const filtered = this.filterDonations(rawDonations, options);
+    const rawDonations = sourceDonations ?? donationRepository.findAll();
+    const filtered = this.filterDonations(rawDonations, options, Boolean(options?.ngoId && options.status === 'delivered'));
 
-    const result: DailyTrendPoint[] = [];
-    const now = new Date();
-
+    const now = Date.now();
+    const points = new Map<string, DailyTrendPoint>();
     for (let i = days - 1; i >= 0; i--) {
-      const targetDate = new Date(now.getTime() - i * 24 * 60 * 60 * 1000);
-      const yyyy = targetDate.getFullYear();
-      const mm = String(targetDate.getMonth() + 1).padStart(2, '0');
-      const dd = String(targetDate.getDate()).padStart(2, '0');
-      const dateKey = `${yyyy}-${mm}-${dd}`;
-
-      const weekdayLabel = targetDate.toLocaleDateString(undefined, {
-        weekday: 'short',
-        month: 'numeric',
-        day: 'numeric',
+      const date = reportingDay(now - i * DAY_MS);
+      const label = new Date(date).toLocaleDateString(undefined, {
+        weekday: 'short', month: 'numeric', day: 'numeric', timeZone: 'UTC',
       });
-
-      let dayRecorded = 0;
-      let dayDelivered = 0;
-
-      filtered.forEach((d) => {
-        const dCreated = new Date(d.createdAt);
-        if (!Number.isNaN(dCreated.getTime())) {
-          const itemKey = `${dCreated.getFullYear()}-${String(dCreated.getMonth() + 1).padStart(
-            2,
-            '0'
-          )}-${String(dCreated.getDate()).padStart(2, '0')}`;
-          if (itemKey === dateKey && d.status !== 'cancelled_by_donor') {
-            dayRecorded += getNominalSurplusKg(d);
-          }
-        }
-
-        if (d.status === 'delivered') {
-          const dDelivered = new Date(getDeliveredTimestampMs(d));
-          if (!Number.isNaN(dDelivered.getTime())) {
-            const deliveredKey = `${dDelivered.getFullYear()}-${String(
-              dDelivered.getMonth() + 1
-            ).padStart(2, '0')}-${String(dDelivered.getDate()).padStart(2, '0')}`;
-            if (deliveredKey === dateKey) {
-              dayDelivered += getConfirmedDeliveredKg(d);
-            }
-          }
-        }
-      });
-
-      result.push({
-        date: dateKey,
-        label: weekdayLabel,
-        recordedKg: round2(dayRecorded),
-        deliveredKg: round2(dayDelivered),
-      });
+      points.set(date, { date, label, recordedKg: 0, deliveredKg: 0 });
     }
-
-    return result;
+    for (const d of filtered) {
+      const recorded = points.get(reportingDay(Date.parse(d.createdAt)));
+      if (recorded && d.status !== 'cancelled_by_donor') recorded.recordedKg += getNominalSurplusKg(d);
+      if (isConfirmedDelivery(d, now)) {
+        const received = points.get(reportingDay(getDeliveredTimestampMs(d)));
+        if (received) received.deliveredKg += getConfirmedDeliveredKg(d);
+      }
+    }
+    return Array.from(points.values(), p => ({
+      ...p, recordedKg: round2(p.recordedKg), deliveredKg: round2(p.deliveredKg),
+    }));
   }
 
   /**
@@ -483,10 +473,14 @@ export class AnalyticsService {
    * single high-surplus days from recurring multi-date weekday patterns.
    */
   public getWeekdayDistribution(
-    options?: Partial<AnalyticsFilterOptions>
+    options?: Partial<AnalyticsFilterOptions>,
+    sourceDonations?: FoodDonation[]
   ): WeekdayDistributionPoint[] {
-    const rawDonations = donationRepository.findAll();
-    const filtered = this.filterDonations(rawDonations, options);
+    const rawDonations = sourceDonations ?? donationRepository.findAll();
+    return this.summarizeWeekdays(this.filterDonations(rawDonations, options));
+  }
+
+  private summarizeWeekdays(filtered: FoodDonation[]): WeekdayDistributionPoint[] {
 
     const dayLabels = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
     const distribution = dayLabels.map((name, idx) => ({
@@ -494,26 +488,21 @@ export class AnalyticsService {
       dayIndex: idx,
       recordedKg: 0,
       count: 0,
-      dateKeys: new Set<string>(),
+      dateKeys: new Set<number>(),
     }));
 
     let grandTotal = 0;
 
     filtered.forEach((d) => {
       if (d.status === 'cancelled_by_donor') return;
-      const dDate = new Date(d.createdAt);
-      if (!Number.isNaN(dDate.getTime())) {
-        const dayIdx = dDate.getDay();
-        const weight = getNominalSurplusKg(d);
-        distribution[dayIdx].recordedKg += weight;
-        distribution[dayIdx].count += 1;
-        const dateKey = `${dDate.getFullYear()}-${String(dDate.getMonth() + 1).padStart(
-          2,
-          '0'
-        )}-${String(dDate.getDate()).padStart(2, '0')}`;
-        distribution[dayIdx].dateKeys.add(dateKey);
-        grandTotal += weight;
-      }
+      const dateKey = reportingDayNumber(Date.parse(d.createdAt));
+      // 1970-01-01 was a Thursday.
+      const item = distribution[((dateKey + 4) % 7 + 7) % 7];
+      const weight = getNominalSurplusKg(d);
+      item.recordedKg += weight;
+      item.count++;
+      item.dateKeys.add(dateKey);
+      grandTotal += weight;
     });
 
     return distribution.map((item) => ({
@@ -537,30 +526,30 @@ export class AnalyticsService {
    */
   public getNgoSupplyAndDemand(
     ngoId: string,
-    options?: Partial<Pick<AnalyticsFilterOptions, 'origin' | 'category'>>
+    options?: Partial<Pick<AnalyticsFilterOptions, 'origin' | 'category'>>,
+    sources?: { donations?: FoodDonation[]; demands?: NgoDemandRequest[] }
   ): NgoSupplyDemandSummary {
     const originFilter = options?.origin || 'all';
     const categoryFilter = options?.category || 'all';
     const nowMs = Date.now();
     const dayCutoffMs = nowMs - 24 * 60 * 60 * 1000;
 
-    const allDonations = donationRepository.findAll();
-    const allDemands = demandRepository.findAll();
+    const allDonations = sources?.donations ?? donationRepository.findAll();
+    const allDemands = sources?.demands ?? demandRepository.findAll();
 
+    const demandIds = new Set<string>();
     const scopedDemands = allDemands.filter((dem) => {
-      if (dem.ngoId !== ngoId) return false;
-      if (dem.status === 'cancelled' || dem.status === 'expired') return false;
+      if (dem.ngoId !== ngoId || demandIds.has(dem.id)) return false;
+      demandIds.add(dem.id);
+      if (!isActiveDemand(dem, nowMs)) return false;
       if (categoryFilter !== 'all' && dem.category !== categoryFilter) return false;
       if (originFilter === 'curated_demo' && !isDemoDemandRecord(dem)) return false;
       if (originFilter === 'user_created' && isDemoDemandRecord(dem)) return false;
       return true;
     });
 
-    const scopedDonations = allDonations.filter((d) => {
-      if (d.reservedByNgoId !== ngoId) return false;
-      if (categoryFilter !== 'all' && d.foodCategory !== categoryFilter) return false;
-      if (originFilter !== 'all' && d.origin !== originFilter) return false;
-      return true;
+    const scopedDonations = this.filterDonations(allDonations, {
+      ngoId, origin: originFilter, category: categoryFilter,
     });
 
     const categoryTotals: Record<
@@ -604,12 +593,12 @@ export class AnalyticsService {
       }
 
       // Only in-flight non-disputed, non-cancelled claims count as Pending Incoming
-      if (INCOMING_NGO_STATUSES.includes(d.status)) {
+      if (INCOMING_NGO_STATUSES.includes(d.status) && !isExpiredBeforePickup(d)) {
         bucket.reservedPending += d.quantity.pickupConfirmedKg ?? getNominalSurplusKg(d);
       }
 
       // Only NGO-confirmed deliveries within the matching 24h daily window count as received
-      if (d.status === 'delivered') {
+      if (isConfirmedDelivery(d, nowMs)) {
         const deliveredMs = getDeliveredTimestampMs(d);
         if (!Number.isNaN(deliveredMs) && deliveredMs >= dayCutoffMs) {
           bucket.received24h += getConfirmedDeliveredKg(d);
@@ -678,17 +667,15 @@ export class AnalyticsService {
    */
   public getNgoHistoricalReceipts(
     ngoId: string,
-    options?: Partial<Pick<AnalyticsFilterOptions, 'timeRange' | 'origin'>>
+    options?: Partial<Pick<AnalyticsFilterOptions, 'timeRange' | 'origin'>>,
+    sourceDonations?: FoodDonation[]
   ): NgoHistoricalReceiptsSummary {
     const timeRange = options?.timeRange || '30d';
     const origin = options?.origin || 'all';
 
-    const scoped = this.filterDonations(donationRepository.findAll(), {
-      timeRange,
-      origin,
-      ngoId,
-      status: 'delivered',
-    });
+    const scoped = this.filterDonations(sourceDonations ?? donationRepository.findAll(), {
+      timeRange, origin, ngoId, status: 'delivered',
+    }, true);
 
     const map: Record<FoodCategory, { received: number; count: number }> = {
       prepared_meals: { received: 0, count: 0 },
@@ -760,7 +747,7 @@ export class AnalyticsService {
     const dayCutoffMs = Date.now() - 24 * 60 * 60 * 1000;
 
     const demands = demandRepository.findAll().filter((dem) => {
-      if (dem.status === 'cancelled' || dem.status === 'expired') return false;
+      if (!isActiveDemand(dem)) return false;
       if (categoryFilter !== 'all' && dem.category !== categoryFilter) return false;
       if (originFilter === 'curated_demo' && !isDemoDemandRecord(dem)) return false;
       if (originFilter === 'user_created' && isDemoDemandRecord(dem)) return false;
@@ -791,10 +778,10 @@ export class AnalyticsService {
       if (d.status !== 'cancelled_by_donor' && !Number.isNaN(createdMs) && createdMs >= dayCutoffMs) {
         b.supply += getNominalSurplusKg(d);
       }
-      if (INCOMING_NGO_STATUSES.includes(d.status)) {
+      if (INCOMING_NGO_STATUSES.includes(d.status) && !isExpiredBeforePickup(d)) {
         b.reserved += d.quantity.pickupConfirmedKg ?? getNominalSurplusKg(d);
       }
-      if (d.status === 'delivered') {
+      if (isConfirmedDelivery(d)) {
         const delMs = getDeliveredTimestampMs(d);
         if (!Number.isNaN(delMs) && delMs >= dayCutoffMs) {
           b.received += getConfirmedDeliveredKg(d);
@@ -847,16 +834,18 @@ export class AnalyticsService {
    * and distinguishing single-day spikes from multi-date recurring weekday patterns.
    */
   public getRecurringPatterns(
-    options?: Partial<AnalyticsFilterOptions>
+    options?: Partial<AnalyticsFilterOptions>,
+    sourceDonations?: FoodDonation[]
   ): RecurringPatternInsight[] {
-    const valid = this.filterDonations(donationRepository.findAll(), options).filter(
+    const raw = sourceDonations ?? donationRepository.findAll();
+    const valid = this.filterDonations(raw, options).filter(
       (d) => d.status !== 'cancelled_by_donor'
     );
     const insights: RecurringPatternInsight[] = [];
     if (valid.length < 3) return insights;
 
     const windowLabel = formatWindowLabel(options?.timeRange);
-    const weekdays = this.getWeekdayDistribution(options);
+    const weekdays = this.getWeekdayDistribution(options, raw);
     const peakDay = [...weekdays].sort((a, b) => b.recordedKg - a.recordedKg)[0];
 
     if (peakDay && peakDay.percentage >= 25 && peakDay.count >= 2 && (peakDay.distinctDatesCount || 0) >= 2) {
@@ -872,7 +861,7 @@ export class AnalyticsService {
       });
     }
 
-    const topCat = [...this.getCategoryAnalysis(options)].sort((a, b) => b.recordedKg - a.recordedKg)[0];
+    const topCat = [...this.getCategoryAnalysis(options, raw)].sort((a, b) => b.recordedKg - a.recordedKg)[0];
     if (topCat && topCat.percentageOfTotal >= 35 && topCat.recordedKg > 0) {
       const catCount = valid.filter((d) => d.foodCategory === topCat.category).length;
       if (catCount >= 2) {
@@ -899,11 +888,37 @@ export class AnalyticsService {
    * - Returns explicit insufficient-data guidance when fewer than 3 valid batches exist.
    */
   public getBetterDecisionRecommendations(
-    options?: Partial<AnalyticsFilterOptions>
+    options?: Partial<AnalyticsFilterOptions>,
+    sourceDonations?: FoodDonation[]
   ): WastePreventionRecommendation[] {
-    const valid = this.filterDonations(donationRepository.findAll(), options).filter(
-      (d) => d.status !== 'cancelled_by_donor'
-    );
+    const raw = sourceDonations ?? donationRepository.findAll();
+    const scoped = this.filterDonations(raw, options);
+    return this.recommend(scoped, options, this.summarizeCategories(scoped), this.summarizeWeekdays(scoped));
+  }
+
+  // One scoped cohort per render. Trends and estimates intentionally use independent windows.
+  public getDonorInsights(options: AnalyticsFilterOptions, mode: 'weekly' | 'monthly', source?: FoodDonation[]) {
+    const raw = source ?? donationRepository.findAll();
+    const scoped = this.filterDonations(raw, options);
+    const categories = this.summarizeCategories(scoped);
+    const weekdayDistribution = this.summarizeWeekdays(scoped);
+    return {
+      kpis: this.summarizeKpis(scoped),
+      pipeline: this.summarizePipeline(scoped),
+      weekdayDistribution,
+      categoryBreakdown: options.category === 'all' ? categories :
+        this.getCategoryAnalysis({ ...options, category: 'all' }, raw),
+      recommendations: this.recommend(scoped, options, categories, weekdayDistribution),
+      periodTrends: this.getPeriodTrends(mode, { ...options, timeRange: 'all' }, raw),
+      forecast: this.getExplainableForecast('donor_surplus', options, raw),
+    };
+  }
+
+  private recommend(
+    scoped: FoodDonation[], options: Partial<AnalyticsFilterOptions> | undefined,
+    categories: CategorySurplusBreakdown[], weekdays: WeekdayDistributionPoint[]
+  ): WastePreventionRecommendation[] {
+    const valid = scoped.filter(d => d.status !== 'cancelled_by_donor');
     const windowLabel = formatWindowLabel(options?.timeRange);
 
     if (valid.length < 3) {
@@ -929,7 +944,6 @@ export class AnalyticsService {
     const recommendations: WastePreventionRecommendation[] = [];
 
     // Rule 1: Highest-volume category observation
-    const categories = this.getCategoryAnalysis(options);
     const topCategory = [...categories].sort((a, b) => b.recordedKg - a.recordedKg)[0];
     if (topCategory && topCategory.recordedKg > 0) {
       const catRecords = valid.filter((d) => d.foodCategory === topCategory.category);
@@ -966,7 +980,6 @@ export class AnalyticsService {
     }
 
     // Rule 2: Weekday pattern vs single-day peak
-    const weekdays = this.getWeekdayDistribution(options);
     const peakDay = [...weekdays].sort((a, b) => b.recordedKg - a.recordedKg)[0];
     if (peakDay && peakDay.recordedKg > 0 && peakDay.percentage >= 30) {
       const distinctDates = peakDay.distinctDatesCount || 0;
@@ -1048,6 +1061,213 @@ export class AnalyticsService {
   }
 
   /**
+   * Computes honest stage-wise donor accounting (offered, picked up, confirmed received, expired/failed, cancelled)
+   * without classifying expired/cancelled listings as proven kitchen waste.
+   */
+  public getDonorPipelineSummary(
+    options?: Partial<AnalyticsFilterOptions>,
+    sourceDonations?: FoodDonation[]
+  ): DonorPipelineSummary {
+    const raw = sourceDonations ?? donationRepository.findAll();
+    return this.summarizePipeline(this.filterDonations(raw, options));
+  }
+
+  private summarizePipeline(scoped: FoodDonation[]): DonorPipelineSummary {
+
+    let offeredKg = 0;
+    let offeredCount = 0;
+    let pickedUpInTransitKg = 0;
+    let confirmedReceivedKg = 0;
+    let completedDeliveriesCount = 0;
+    let expiredOrFailedKg = 0;
+    let expiredOrFailedCount = 0;
+    let cancelledByDonorKg = 0;
+    let cancelledByDonorCount = 0;
+    let demoSurplusKg = 0;
+    let liveSurplusKg = 0;
+    let includesDemoData = false;
+
+    scoped.forEach((d) => {
+      const nominalKg = getNominalSurplusKg(d);
+      if (d.origin === 'curated_demo') includesDemoData = true;
+
+      if (d.status === 'cancelled_by_donor') {
+        cancelledByDonorKg += nominalKg;
+        cancelledByDonorCount++;
+        return;
+      }
+
+      offeredKg += nominalKg;
+      offeredCount++;
+      if (d.origin === 'curated_demo') demoSurplusKg += nominalKg;
+      else liveSurplusKg += nominalKg;
+
+      if (['picked_up', 'in_transit', 'awaiting_ngo_confirmation'].includes(d.status)) {
+        pickedUpInTransitKg += d.quantity.pickupConfirmedKg ?? nominalKg;
+      } else if (isConfirmedDelivery(d)) {
+        confirmedReceivedKg += getConfirmedDeliveredKg(d);
+        completedDeliveriesCount++;
+      } else if (isExpiredBeforePickup(d) || ['pickup_failed', 'disputed', 'delivery_issue'].includes(d.status)) {
+        expiredOrFailedKg += nominalKg;
+        expiredOrFailedCount++;
+      }
+    });
+
+    const deliveredRounded = round2(confirmedReceivedKg);
+    return {
+      offeredKg: round2(offeredKg),
+      offeredCount,
+      pickedUpInTransitKg: round2(pickedUpInTransitKg),
+      confirmedReceivedKg: deliveredRounded,
+      completedDeliveriesCount,
+      expiredOrFailedKg: round2(expiredOrFailedKg),
+      expiredOrFailedCount,
+      cancelledByDonorKg: round2(cancelledByDonorKg),
+      cancelledByDonorCount,
+      estimatedMeals: estimateMealsFromKg(deliveredRounded),
+      estimatedCo2eKg: estimateCo2eFromKg(deliveredRounded),
+      includesDemoData,
+      demoSurplusKg: round2(demoSurplusKg),
+      liveSurplusKg: round2(liveSurplusKg),
+    };
+  }
+
+  /**
+   * Weekly (4 buckets) or Monthly (3 buckets) comparison based on IST calendar windows,
+   * reporting partial windows and distinct active calendar dates honestly.
+   */
+  public getPeriodTrends(
+    mode: 'weekly' | 'monthly',
+    options?: Partial<AnalyticsFilterOptions>,
+    sourceDonations?: FoodDonation[]
+  ): PeriodTrendBucket[] {
+    const raw = sourceDonations ?? donationRepository.findAll();
+    const receiptOnly = Boolean(options?.ngoId && options.status === 'delivered');
+    const rows = this.filterDonations(raw, options, receiptOnly);
+    const now = Date.now();
+    const today = reportingDay(now);
+    const midnight = reportingDayNumber(now) * DAY_MS - IST_OFFSET_MS;
+    const [year, month] = today.split('-').map(Number);
+    const weekly = mode === 'weekly';
+    const monthStart = (offset: number) => Date.UTC(year, month - 1 + offset, 1) - IST_OFFSET_MS;
+    const label = (ms: number) => new Date(ms).toLocaleDateString('en-IN', {
+      timeZone: 'Asia/Kolkata', month: 'short', ...(weekly ? { day: 'numeric' } : { year: 'numeric' }),
+    });
+    const buckets = Array.from({ length: weekly ? 4 : 3 }, (_, index) => {
+      const i = (weekly ? 3 : 2) - index;
+      const end = weekly ? midnight + (1 - 7 * i) * DAY_MS : monthStart(1 - i);
+      const start = weekly ? end - 7 * DAY_MS : monthStart(-i);
+      return {
+        start, end, dates: new Set<number>(),
+        label: weekly && !i ? 'Last 7 days' : label(start),
+        rangeNote: weekly ? label(start) + ' – ' + label(end - 1) :
+          i === 0 ? 'Month to date (partial)' : 'Full calendar month',
+        recordedKg: 0, deliveredKg: 0, recordsCount: 0, isPartialPeriod: i === 0,
+      };
+    });
+    const bucketAt = (ms: number) => buckets.find(b => ms >= b.start && ms < b.end);
+    for (const d of rows) {
+      if (!receiptOnly && d.status !== 'cancelled_by_donor') {
+        const created = Date.parse(d.createdAt);
+        const bucket = bucketAt(created);
+        if (bucket) {
+          bucket.recordedKg += getNominalSurplusKg(d);
+          bucket.recordsCount++;
+          bucket.dates.add(reportingDayNumber(created));
+        }
+      }
+      if (d.status !== 'delivered') continue;
+      const received = getDeliveredTimestampMs(d);
+      const bucket = bucketAt(received);
+      if (bucket && isConfirmedDelivery(d, now, received)) {
+        bucket.deliveredKg += getConfirmedDeliveredKg(d);
+        if (receiptOnly) bucket.recordsCount++;
+        bucket.dates.add(reportingDayNumber(received));
+      }
+    }
+    return buckets.map(({ dates, start, end, ...bucket }) => ({
+      ...bucket, recordedKg: round2(bucket.recordedKg), deliveredKg: round2(bucket.deliveredKg),
+      activeDaysCount: dates.size,
+    }));
+  }
+
+  /**
+   * Explainable rolling-average estimate requiring >= 3 valid records across >= 2 distinct calendar days
+   * in the trailing 30-day window. Never fabricates forecasts or claims AI/ML predictions.
+   */
+  public getExplainableForecast(
+    mode: 'donor_surplus' | 'ngo_received',
+    options?: Partial<AnalyticsFilterOptions>,
+    sourceDonations?: FoodDonation[]
+  ): ExplainableForecastSummary {
+    const raw = sourceDonations ?? donationRepository.findAll();
+    const recent30d = this.filterDonations(raw, {
+      ...options,
+      timeRange: '30d',
+      status: mode === 'ngo_received' ? 'delivered' : options?.status || 'all',
+    }, mode === 'ngo_received').filter(d => mode === 'ngo_received' ||
+      (d.status !== 'cancelled_by_donor' && getNominalSurplusKg(d) > 0));
+
+    const daySet = new Set<number>();
+    const catTotals: Record<FoodCategory, number> = {
+      prepared_meals: 0,
+      bakery_grains: 0,
+      fresh_produce: 0,
+      dairy_chilled: 0,
+      packaged_dry: 0,
+    };
+
+    let totalKg = 0;
+    recent30d.forEach((d) => {
+      const kg = mode === 'ngo_received' ? getConfirmedDeliveredKg(d) : getNominalSurplusKg(d);
+      totalKg += kg;
+      catTotals[d.foodCategory] = (catTotals[d.foodCategory] || 0) + kg;
+      const ts = mode === 'ngo_received' ? getDeliveredTimestampMs(d) : new Date(d.createdAt).getTime();
+      daySet.add(reportingDayNumber(ts));
+    });
+
+    const minRecords = 3;
+    const minDays = 2;
+    const distinctDays = daySet.size;
+
+    if (recent30d.length < minRecords || distinctDays < minDays || totalKg <= 0) {
+      return {
+        hasSufficientData: false,
+        recordCount: recent30d.length,
+        distinctDaysCount: distinctDays,
+        minimumRecordsRequired: minRecords,
+        minimumDaysRequired: minDays,
+        projectedDailyAvgKg: null,
+        projectedWeeklyKg: null,
+        topCategory: null,
+        basisDescription: `Found ${recent30d.length} qualifying ${
+          recent30d.length === 1 ? 'record' : 'records'
+        } across ${distinctDays} calendar ${distinctDays === 1 ? 'day' : 'days'} in the last 30 days.`,
+        limitationNote: `At least ${minRecords} qualifying records spanning ${minDays} or more distinct calendar days are required before a rolling-average estimate is shown.`,
+      };
+    }
+
+    const dailyAvgActive = totalKg / distinctDays;
+    // Estimate next-7-day cadence scaled conservatively by active frequency over the observed 30d window
+    const weeklyRollingEstimate = (totalKg / 30) * 7;
+    const topCat = (Object.entries(catTotals).sort((a, b) => b[1] - a[1])[0]?.[0] || null) as FoodCategory | null;
+
+    return {
+      hasSufficientData: true,
+      recordCount: recent30d.length,
+      distinctDaysCount: distinctDays,
+      minimumRecordsRequired: minRecords,
+      minimumDaysRequired: minDays,
+      projectedDailyAvgKg: round2(dailyAvgActive),
+      projectedWeeklyKg: round2(weeklyRollingEstimate),
+      topCategory: topCat,
+      basisDescription: `Simple rolling average calculated from ${recent30d.length} unique records (${formatKg(totalKg)} kg total) across ${distinctDays} active calendar days over the past 30 days. Weekly estimate = total kg × 7 / 30.`,
+      limitationNote:
+        'Illustrative statistical average based strictly on past recorded activity (not an AI/ML prediction or guaranteed future volume).',
+    };
+  }
+
+  /**
    * Generates a strict role- and organization-scoped summary.
    */
   public getRoleAnalyticsSummary(
@@ -1086,7 +1306,7 @@ export class AnalyticsService {
           ownRecoveryRatePct: kpis.recoveryRatePct,
           topCategory: topCat && topCat.recordedKg > 0 ? topCat.category : null,
           activeSurplusListingsCount: myDonations.filter((d) =>
-            ['available', 'reserved', 'assigned', 'arrived_at_donor', 'picked_up'].includes(d.status)
+            PENDING_PIPELINE_STATUSES.includes(d.status) && !isExpiredBeforePickup(d)
           ).length,
           completedDeliveriesCount: kpis.completedDeliveriesCount,
           recommendations: recs,
@@ -1109,7 +1329,7 @@ export class AnalyticsService {
         };
       }
       const myClaims = rawDonations.filter((d) => d.reservedByNgoId === ngoId);
-      const deliveredClaims = myClaims.filter((d) => d.status === 'delivered');
+      const deliveredClaims = confirmedDeliveries(myClaims);
 
       let totalReceivedKg = 0;
       deliveredClaims.forEach((d) => {
@@ -1122,8 +1342,8 @@ export class AnalyticsService {
         role: 'ngo',
         ngoStats: {
           totalReceivedKg: round2(totalReceivedKg),
-          mealsProvided: Math.round(totalReceivedKg / MEAL_PORTION_KG),
-          activeReservationsCount: myClaims.filter((d) => INCOMING_NGO_STATUSES.includes(d.status)).length,
+          mealsProvided: estimateMealsFromKg(totalReceivedKg),
+          activeReservationsCount: myClaims.filter((d) => INCOMING_NGO_STATUSES.includes(d.status) && !isExpiredBeforePickup(d)).length,
           demandFulfillmentPct: supplyDemand.overallCoveragePct ?? 0,
           unfulfilledKg: supplyDemand.totalUnfulfilledKg,
         },
@@ -1145,7 +1365,7 @@ export class AnalyticsService {
         };
       }
       const myTasks = rawDonations.filter((d) => d.assignedVolunteerId === volunteerId);
-      const completed = myTasks.filter((d) => d.status === 'delivered');
+      const completed = confirmedDeliveries(myTasks);
       const failed = myTasks.filter((d) => d.status === 'pickup_failed');
 
       let deliveredKg = 0;

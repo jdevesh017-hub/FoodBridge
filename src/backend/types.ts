@@ -114,6 +114,7 @@ export type UpdateDonationInput = Omit<CreateDonationInput, 'photoUrl' | 'client
 
 export interface IAsyncDonationRepository {
   findAll(): Promise<FoodDonation[]>;
+  findAnalytics?(role: 'donor' | 'ngo', ownerId: string): Promise<FoodDonation[]>;
   findByDonorId?(donorId: string): Promise<FoodDonation[]>;
   findById(id: string): Promise<FoodDonation | null>;
   createAtomic(
@@ -250,8 +251,23 @@ export interface IAsyncAuditEventRepository {
   ): Promise<AuditEvent>;
 }
 
+export interface AccountImpactSummary {
+  ownerId?: string;
+  organizationOrUserName: string;
+  role: 'donor' | 'ngo' | 'volunteer';
+  totalKg: number;
+  demoKg: number;
+  liveKg: number;
+  estimatedMeals: number;
+  estimatedCo2eKg: number;
+  completedDeliveriesCount: number;
+  demoDeliveriesCount: number;
+  liveDeliveriesCount: number;
+}
+
 export interface IAsyncPublicImpactGateway {
   getPublicImpactSummary(): Promise<ImpactStatistics>;
+  getMyImpactSummary?(): Promise<AccountImpactSummary | null>;
 }
 
 export interface IBackendProvider {

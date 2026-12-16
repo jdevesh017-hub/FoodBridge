@@ -1,5 +1,5 @@
 import { FoodDonation } from '../types';
-import { estimateCo2eFromKg, estimateMealsFromKg } from '../services/impactService';
+import { estimateCo2eFromKg, estimateMealsFromKg, getConfirmedDeliveredKg, isConfirmedDelivery } from '../services/confirmedDelivery';
 
 const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -86,8 +86,7 @@ export interface DeliveryReceiptView {
  */
 export function canIssueDeliveryReceipt(donation: FoodDonation | null | undefined): boolean {
   if (!donation) return false;
-  if (donation.status !== 'delivered') return false;
-  if (donation.discrepancyReport) return false;
+  if (!isConfirmedDelivery(donation)) return false;
   return Boolean(donation.impactReceipt || donation.origin === 'curated_demo');
 }
 
@@ -103,12 +102,7 @@ export function buildDeliveryReceiptView(
   }
 
   const receipt = donation.impactReceipt;
-  const deliveredKg =
-    receipt?.deliveredKg ??
-    donation.quantity.deliveredKg ??
-    donation.quantity.pickupConfirmedKg ??
-    donation.quantity.measuredKg ??
-    donation.quantity.donorEstimatedKg;
+  const deliveredKg = getConfirmedDeliveredKg(donation);
 
   const estimatedMeals = estimateMealsFromKg(deliveredKg);
   const estimatedCo2eKg = estimateCo2eFromKg(deliveredKg);
