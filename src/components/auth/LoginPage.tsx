@@ -297,12 +297,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           className="inline-flex items-center gap-1.5 text-sm font-medium text-[#50544C] hover:text-[#183D2B] transition-colors min-h-[44px] px-2 rounded focus-visible:ring-2 focus-visible:ring-[#183D2B] focus-visible:outline-none cursor-pointer"
         >
           <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-          <span>Back to Home</span>
+          <span className="whitespace-nowrap"><span className="hidden min-[360px]:inline">Back to Home</span><span className="min-[360px]:hidden">Home</span></span>
         </button>
       </header>
 
       {/* Centred Login Form */}
-      <main className="flex-1 flex items-center justify-center px-4 sm:px-6 py-4 sm:py-6">
+      <main className="flex-1 flex items-start sm:items-center justify-center px-4 sm:px-6 py-4 sm:py-6">
         <div className="w-full max-w-md bg-white border border-[#E2DFD2] rounded-xl p-6 sm:p-7 space-y-4">
           <div className="space-y-1">
             <h1 className="font-editorial text-2xl sm:text-3xl font-bold text-[#183D2B]">
@@ -539,8 +539,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             </p>
           ) : (
             <p className="text-xs text-[#50544C] border-t border-[#E2DFD2] pt-3">
-              <span className="font-semibold text-[#183D2B]">Demo authentication:</span> Local browser sign-in by email
-              for testing; production password auth is not enabled yet.
+              <span className="font-semibold text-[#183D2B]">Demo authentication:</span> Use an email saved in this browser. No password is required.
             </p>
           )}
 
@@ -558,7 +557,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 ) : (
                   <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
                 )}
-                <span>Developer demo accounts</span>
+                <span>Try a demo account</span>
               </button>
 
               {showDemoAccounts && (

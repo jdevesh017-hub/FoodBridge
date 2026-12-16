@@ -120,7 +120,7 @@ export const AccountStatusView: React.FC<AccountStatusViewProps> = ({
             </p>
             <p className="text-xs text-[#50544C]">
               {user.verified
-                ? 'Database permissions allow operational requests once live dashboard sync is connected.'
+                ? 'You can now use the verified features in your portal.'
                 : user.reviewHold ? 'Your account has read-only access.'
                 : 'New accounts remain pending until reviewed through server-side administrative approval.'}
             </p>
@@ -195,14 +195,7 @@ export const AccountStatusView: React.FC<AccountStatusViewProps> = ({
         </dl>
       </div>
 
-      {isSupabaseMode && (
-        <div className="p-4 rounded-xl border border-[#E2DFD2] bg-[#E8EDE2]/45 text-xs text-[#50544C] leading-relaxed">
-          <span className="font-semibold text-[#183D2B]">Phase 9C Scope Notice:</span> Authentication,
-          profile registration, and verification status are connected to Supabase. Operational dashboard
-          writes (donations, reservations, deliveries, and demand requests) remain disabled in read-only mode
-          until live operational tables are wired in the next phase, and will never write to local browser storage.
-        </div>
-      )}
+
     </div>
   );
 };

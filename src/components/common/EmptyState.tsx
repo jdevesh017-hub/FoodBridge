@@ -200,7 +200,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
   return (
     <div
       role="status"
-      className={`bg-white rounded-lg border border-[#E2DFD2] text-center shadow-xs ${
+      className={`bg-white rounded-xl border border-[#E2DFD2] text-center ${
         compact ? 'p-5 sm:p-6 space-y-2.5' : 'p-8 sm:p-12 space-y-4'
       } ${className}`}
     >
@@ -212,7 +212,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
         <h3 className={`font-editorial font-bold text-[#183D2B] ${compact ? 'text-base sm:text-lg' : 'text-lg sm:text-xl'}`}>
           {title}
         </h3>
-        <p className="text-xs sm:text-sm text-[#50544C] leading-relaxed">
+        <p className="text-sm text-[#50544C] leading-relaxed">
           {description}
         </p>
       </div>
@@ -222,7 +222,7 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
           {onAction && actionText && (
             <button
               onClick={onAction}
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded shadow-xs min-h-[44px] cursor-pointer"
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] transition-colors rounded-lg min-h-[44px] cursor-pointer"
             >
               {actionIcon}
               <span>{actionText}</span>

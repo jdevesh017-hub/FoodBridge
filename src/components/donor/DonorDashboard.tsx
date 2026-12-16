@@ -519,7 +519,7 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
             <>
               {/* 3 Compact Statistics */}
           <section aria-label="Donor summary statistics" className="space-y-2.5">
-            <div className="bg-white border border-[#E2DFD2] rounded-xl grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[#E2DFD2]">
+            <div className="summary-strip bg-white border border-[#E2DFD2] rounded-xl grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[#E2DFD2]">
               <div className="p-5 space-y-1">
                 <p className="text-xs font-medium text-[#647C50]">Active Donations</p>
                 <p className="font-editorial text-3xl font-bold text-[#183D2B] tabular-nums">
@@ -554,7 +554,7 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
                   Demo Data
                 </span>
                 <span>
-                  Includes {formatKg(demoFoodSavedKg)} kg from sample pilot records and {formatKg(actualFoodSavedKg)} kg from live session records.
+                  Includes {formatKg(demoFoodSavedKg)} kg of sample data and {formatKg(actualFoodSavedKg)} kg from this browser.
                 </span>
               </div>
             ) : (

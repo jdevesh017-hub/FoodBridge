@@ -1,3 +1,4 @@
+import { resolveBackendMode } from '../../backend/config';
 import React, { useState } from 'react';
 import { X, FileText } from 'lucide-react';
 import { AccessibleModal } from './AccessibleModal';
@@ -131,9 +132,10 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
               {activeModal === 'privacy' ? (
                 <>
                   <p>
-                    <strong>1. Local Prototype Storage:</strong> FoodBridge currently stores application data in your
-                    browser&apos;s local storage for evaluation and development. Authentication in this prototype is not
-                    a production security backend.
+                    <strong>1. Account data.</strong>{' '}
+                    {resolveBackendMode() === 'supabase'
+                      ? 'FoodBridge stores your account and delivery records online. Sign out on shared devices.'
+                      : 'Demo accounts and activity stay in this browser. Use sample details on shared devices.'}
                   </p>
                   <p>
                     <strong>2. Address Visibility:</strong> Pickup and delivery addresses are used to coordinate food

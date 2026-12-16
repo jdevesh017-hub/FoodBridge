@@ -54,21 +54,21 @@ const ROLE_OPTIONS: {
   {
     id: 'donor',
     title: 'Food Donor',
-    description: 'Share safe surplus food from your restaurant, hotel, bakery, or canteen.',
+    description: 'Offer surplus food from your kitchen.',
     icon: Building2,
     iconColor: 'text-[#183D2B]',
   },
   {
     id: 'ngo',
     title: 'NGO',
-    description: 'Find nearby surplus meals and coordinate intake for your shelter or kitchen.',
+    description: 'Reserve food for your community.',
     icon: HeartHandshake,
     iconColor: 'text-[#C77A54]',
   },
   {
     id: 'volunteer',
     title: 'Volunteer',
-    description: 'Pick up reserved food batches and deliver them safely to local shelters.',
+    description: 'Deliver food from donors to NGOs.',
     icon: Truck,
     iconColor: 'text-[#647C50]',
   },
@@ -357,12 +357,12 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
           className="inline-flex items-center gap-1.5 text-sm font-medium text-[#50544C] hover:text-[#183D2B] transition-colors min-h-[44px] px-2 rounded focus-visible:ring-2 focus-visible:ring-[#183D2B] focus-visible:outline-none cursor-pointer"
         >
           <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-          <span>Back to Home</span>
+          <span className="whitespace-nowrap"><span className="hidden min-[360px]:inline">Back to Home</span><span className="min-[360px]:hidden">Home</span></span>
         </button>
       </header>
 
       {/* Centred Registration Card */}
-      <main className="flex-1 flex items-center justify-center px-4 sm:px-6 py-4 sm:py-6">
+      <main className="flex-1 flex items-start sm:items-center justify-center px-4 sm:px-6 py-4 sm:py-6">
         {pendingConfirmationEmail ? (
           <div className="w-full max-w-lg bg-white border border-[#E2DFD2] rounded-xl p-6 sm:p-7 space-y-4">
             <div className="w-11 h-11 rounded-lg bg-[#E8EDE2] text-[#183D2B] flex items-center justify-center">
@@ -463,7 +463,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
               /* STEP 1: CHOOSE ROLE */
               <div className="space-y-5">
                 <div role="radiogroup" aria-label="Account role" className="space-y-2.5">
-                  {ROLE_OPTIONS.map((option) => {
+                  {ROLE_OPTIONS.map((option, index) => {
                     const Icon = option.icon;
                     const isSelected = selectedRole === option.id;
                     return (
@@ -472,6 +472,16 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                         type="button"
                         role="radio"
                         aria-checked={isSelected}
+                        tabIndex={isSelected ? 0 : -1}
+                        onKeyDown={event => {
+                          const step = ['ArrowDown', 'ArrowRight'].includes(event.key) ? 1 :
+                            ['ArrowUp', 'ArrowLeft'].includes(event.key) ? -1 : 0;
+                          if (!step) return;
+                          event.preventDefault();
+                          const next = (index + step + ROLE_OPTIONS.length) % ROLE_OPTIONS.length;
+                          setSelectedRole(ROLE_OPTIONS[next].id);
+                          event.currentTarget.parentElement?.querySelectorAll('button')[next]?.focus();
+                        }}
                         onClick={() => setSelectedRole(option.id)}
                         className={`w-full text-left p-4 rounded-xl border transition-colors flex items-start gap-3.5 cursor-pointer focus-visible:ring-2 focus-visible:ring-[#183D2B] focus-visible:outline-none ${
                           isSelected
@@ -813,7 +823,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                         ) : (
                           <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
                         )}
-                        <span>Developer test locations</span>
+                        <span>Sample locations</span>
                       </button>
                     )}
                   </div>
@@ -882,8 +892,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                   </p>
                 ) : (
                   <p className="text-xs text-[#50544C] pt-1">
-                    <span className="font-semibold text-[#183D2B]">Demo mode:</span> Accounts are stored locally in your
-                    browser for testing without passwords.
+                    <span className="font-semibold text-[#183D2B]">Demo mode:</span> Accounts stay in this browser and use email only.
                   </p>
                 )}
 

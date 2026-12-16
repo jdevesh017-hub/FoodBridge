@@ -121,3 +121,54 @@
     display: none !important;
   }
 }
+
+/* Keep the focus ring visible against both the cream canvas and forest controls. */
+@layer base {
+  :where(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 3px solid var(--brand-forest) !important;
+    outline-offset: 2px;
+    box-shadow: 0 0 0 2px white, 0 0 0 6px white;
+  }
+  button:enabled { cursor: pointer; }
+  button:disabled { cursor: not-allowed; }
+  :where(button, a, input, select, textarea, summary) { scroll-margin-block: 5rem; }
+  body:has(dialog[open]) { overflow: hidden; }
+}
+
+.summary-strip > div > p:first-child {
+  color: var(--brand-forest);
+  font-size: .875rem;
+  font-weight: 600;
+}
+
+/* Align values even when one heading wraps on a tablet. */
+@media (min-width: 640px) {
+  .summary-strip > div {
+    display: grid;
+    grid-row: span 3;
+    grid-template-rows: subgrid;
+    row-gap: .375rem;
+  }
+  .summary-strip > div > * { margin: 0; }
+}
+
+@media (max-width: 639px) {
+  .summary-strip > div {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: .25rem .625rem;
+    padding: .875rem 1rem;
+  }
+  .summary-strip > div > p { margin: 0; }
+  .summary-strip > div > p:nth-child(2) {
+    grid-area: 1 / 2 / 3;
+    text-align: right;
+    font-size: 1.5rem;
+    overflow-wrap: anywhere;
+    max-width: 36vw;
+  }
+  .summary-strip > div > p:nth-child(3) { grid-column: 1; }
+  input:not([type=checkbox], [type=radio]), select, textarea { font-size: 1rem; }
+  main :is(button, select), [aria-modal=true] button { min-height: 44px; }
+}

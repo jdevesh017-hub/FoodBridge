@@ -5,7 +5,6 @@ import { formatKg } from '../../services/analyticsService';
 import { resolveBackendMode } from '../../backend/config';
 import { getBackendProviderAsync } from '../../backend';
 import { ArrowRight, Building2, HeartHandshake, MapPin, PackagePlus, Truck } from 'lucide-react';
-import { CountUp } from '../common/motion/CountUp';
 import { ImpactStatistics, UserRole } from '../../types';
 
 interface LandingPageProps {
@@ -114,8 +113,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </h1>
 
             <p className="text-base sm:text-lg text-[#50544C] max-w-xl leading-relaxed">
-              FoodBridge connects restaurants, hotels, and kitchens with verified NGOs and volunteer drivers so safe
-              surplus meals reach local communities instead of going to waste.
+              Share surplus food with verified NGOs. Local volunteers collect it from your kitchen and deliver it to communities nearby.
             </p>
 
             <div className="pt-1 flex flex-col sm:flex-row items-stretch sm:items-center gap-3.5">
@@ -159,39 +157,39 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-9 space-y-5">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 sm:divide-x sm:divide-[#E2DFD2]">
             <div className="sm:pr-6 space-y-1">
-              <p className="text-xs font-medium text-[#647C50]">Food Saved</p>
+              <p className="text-sm font-medium text-[#183D2B]">Food Saved</p>
               <p className="font-editorial text-3xl sm:text-4xl font-bold text-[#183D2B] tabular-nums">
                 {isSupabaseMode ? (
                   loadingLiveImpact || liveImpactError ? '—' : formatKg(totalKg)
                 ) : (
-                  <CountUp end={totalKg} />
+                  formatKg(totalKg)
                 )}{' '}
                 <span className="text-base font-sans font-normal text-[#50544C]">kg</span>
               </p>
             </div>
 
             <div className="sm:px-6 space-y-1">
-              <p className="text-xs font-medium text-[#647C50]">Meals Provided</p>
+              <p className="text-sm font-medium text-[#183D2B]">Estimated Meals</p>
               <p className="font-editorial text-3xl sm:text-4xl font-bold text-[#183D2B] tabular-nums">
                 {isSupabaseMode ? (
                   loadingLiveImpact || liveImpactError
                     ? '—'
                     : totalMeals.toLocaleString('en-IN')
                 ) : (
-                  <CountUp end={totalMeals} />
+                  totalMeals.toLocaleString('en-IN')
                 )}
               </p>
             </div>
 
             <div className="sm:pl-6 space-y-1">
-              <p className="text-xs font-medium text-[#647C50]">Completed Deliveries</p>
+              <p className="text-sm font-medium text-[#183D2B]">Completed Deliveries</p>
               <p className="font-editorial text-3xl sm:text-4xl font-bold text-[#183D2B] tabular-nums">
                 {isSupabaseMode ? (
                   loadingLiveImpact || liveImpactError
                     ? '—'
                     : totalDeliveries.toLocaleString('en-IN')
                 ) : (
-                  <CountUp end={totalDeliveries} />
+                  totalDeliveries.toLocaleString('en-IN')
                 )}
               </p>
             </div>
@@ -209,7 +207,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     <button
                       type="button"
                       onClick={() => { setLoadingLiveImpact(true); setImpactRetryTick((n) => n + 1); }}
-                      className="font-semibold text-[#183D2B] underline cursor-pointer"
+                      className="font-semibold text-[#183D2B] underline min-h-[44px] cursor-pointer"
                     >
                       Retry
                     </button>
@@ -222,7 +220,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     <span>
                       {loadingLiveImpact
                         ? 'Loading NGO-confirmed deliveries from live platform records...'
-                        : 'Showing verified NGO-confirmed deliveries from live platform records (350 g/meal illustrative estimate).'}
+                        : 'Based on NGO receipts. Each estimated meal represents 350 g of food.'}
                     </span>
                   </>
                 )}
@@ -233,15 +231,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   Demo Data
                 </span>
                 <span>
-                  Totals include {(demoStats?.totalSurplusKgDiverted ?? 0).toLocaleString('en-US')} kg of sample pilot data
-                  and {(sessionStats?.totalSurplusKgDiverted ?? 0).toLocaleString('en-US')} kg from live session deliveries.
+                  Totals include {(demoStats?.totalSurplusKgDiverted ?? 0).toLocaleString('en-US')} kg of sample data
+                  and {(sessionStats?.totalSurplusKgDiverted ?? 0).toLocaleString('en-US')} kg from deliveries in this browser.
                 </span>
               </div>
             )}
             <button
               type="button"
               onClick={() => onNavigate('impact')}
-              className="text-[#183D2B] font-semibold hover:underline text-left sm:text-right shrink-0 cursor-pointer"
+              className="text-[#183D2B] min-h-[44px] font-semibold hover:underline text-left sm:text-right shrink-0 cursor-pointer"
             >
               View full impact →
             </button>

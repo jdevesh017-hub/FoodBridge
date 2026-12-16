@@ -238,7 +238,7 @@ const DonorWasteInsightsContent: React.FC<DonorWasteInsightsProps> = ({ user, on
               type="button"
               onClick={() => setTimeRange(opt.id)}
               aria-pressed={timeRange === opt.id}
-              className={`px-3 py-1.5 rounded-md font-semibold whitespace-nowrap min-h-[36px] transition-colors cursor-pointer ${
+              className={`px-1.5 sm:px-3 py-1.5 rounded-md font-semibold whitespace-nowrap min-h-[44px] transition-colors cursor-pointer ${
                 timeRange === opt.id
                   ? 'bg-white text-[#183D2B]'
                   : 'text-[#50544C] hover:text-[#252923]'
@@ -323,7 +323,7 @@ const DonorWasteInsightsContent: React.FC<DonorWasteInsightsProps> = ({ user, on
         <>
           {/* 3 Primary Metrics */}
           <section aria-label="Donor surplus metrics" className="space-y-2.5">
-            <div className="bg-white border border-[#E2DFD2] rounded-xl grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[#E2DFD2]">
+            <div className="summary-strip bg-white border border-[#E2DFD2] rounded-xl grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[#E2DFD2]">
               <div className="p-5 space-y-1">
                 <p className="text-xs font-medium text-[#647C50]">Surplus Logged</p>
                 <p className="font-editorial text-3xl font-bold text-[#183D2B] tabular-nums">
@@ -368,8 +368,8 @@ const DonorWasteInsightsContent: React.FC<DonorWasteInsightsProps> = ({ user, on
                     Demo Data
                   </span>
                   <span>
-                    Includes {formatKg(demoSurplusKg)} kg from sample pilot records and{' '}
-                    {formatKg(Math.max(0, liveSurplusKg))} kg from your live session listings.
+                    Includes {formatKg(demoSurplusKg)} kg of sample data and{' '}
+                    {formatKg(Math.max(0, liveSurplusKg))} kg from your listings.
                   </span>
                 </div>
               ) : (

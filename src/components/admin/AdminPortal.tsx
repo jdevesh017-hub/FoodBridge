@@ -6,7 +6,7 @@ import { Dashboard } from './Dashboard';
 import { ReviewDialog } from './ReviewDialog';
 
 function Brand() {
-  return <div className="flex items-center gap-2 text-xl sm:text-2xl font-editorial font-bold text-[#183D2B]">
+  return <div className="flex items-center gap-1 sm:gap-2 text-lg sm:text-2xl font-editorial font-bold text-[#183D2B]">
     <Leaf size={22} className="text-[#647C50]"/>FoodBridge
   </div>;
 }
@@ -84,16 +84,16 @@ function LivePortal() {
 
   return <div className="min-h-screen">
     <header className="bg-white border-b border-[#E8EDE2]">
-      <div className="max-w-6xl mx-auto flex items-center gap-2 sm:gap-4 px-4 sm:px-6 py-3">
-        <Brand/><span className="text-xs text-[#183D2B] bg-[#E8EDE2] px-2.5 py-1 rounded-full font-semibold">Admin</span>
-        <button disabled={busy} aria-label="Refresh" onClick={()=>void refresh()} className="ml-auto p-3 flex gap-2 items-center text-sm font-semibold">
+      <div className="max-w-6xl mx-auto flex items-center gap-1 sm:gap-4 px-4 sm:px-6 py-3">
+        <Brand/><span className="text-xs text-[#183D2B] bg-[#E8EDE2] px-2 py-1 rounded-full font-semibold">Admin</span>
+        <button disabled={busy} aria-label="Refresh" onClick={()=>void refresh()} className="ml-auto min-h-[44px] min-w-[44px] justify-center p-2 flex gap-2 items-center text-sm font-semibold">
           <RefreshCw size={17} className={busy?'animate-spin':''}/><span className="hidden sm:inline">Refresh</span>
         </button>
         <button aria-label="Sign out" disabled={busy} onClick={async ()=>{
           clear();
           setBusy(true);
           try { await session.logout(); } finally { setBusy(false); }
-        }} className="flex items-center gap-2 p-3 rounded-lg bg-[#183D2B] text-white text-sm font-semibold">
+        }} className="flex items-center justify-center min-w-[44px] min-h-[44px] gap-2 p-2 rounded-lg bg-[#183D2B] text-white text-sm font-semibold">
           <LogOut size={17}/><span className="hidden sm:inline">Sign out</span>
         </button>
       </div>

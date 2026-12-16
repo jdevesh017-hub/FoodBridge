@@ -41,7 +41,7 @@ export const STATUS_CONFIG: Record<DonationStatus, StatusConfig> = {
   assigned: {
     label: 'COURIER ASSIGNED',
     bgColor: 'bg-[#C77A54]/15',
-    textColor: 'text-[#C77A54]',
+    textColor: 'text-[#183D2B]',
     borderColor: 'border-[#C77A54]/30',
     icon: Truck,
   },
@@ -143,7 +143,7 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({
     <span
       role="status"
       aria-label={`Status: ${config.label}`}
-      className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded border uppercase tracking-wider font-mono ${config.bgColor} ${config.textColor} ${config.borderColor} ${className}`}
+      className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded-full border uppercase tracking-wide ${config.bgColor} ${config.textColor} ${config.borderColor} ${className}`}
     >
       {showIcon && <IconComponent className="w-3 h-3 shrink-0" aria-hidden="true" />}
       <span>{config.label}</span>

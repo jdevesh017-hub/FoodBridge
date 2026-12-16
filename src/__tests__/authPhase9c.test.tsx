@@ -79,7 +79,7 @@ describe('Phase 9C: Supabase Auth UI, Verification Distinction & Isolation', () 
     expect(signInHtml).toContain('type="password"');
     expect(signInHtml).toContain('Forgot password?');
     expect(signInHtml).toContain('Email confirmation activates sign-in');
-    expect(signInHtml).not.toContain('Developer demo accounts');
+    expect(signInHtml).not.toContain('Try a demo account');
     expect(signInHtml).not.toContain('Chef Marcus');
 
     const forgotHtml = renderToString(
@@ -126,7 +126,7 @@ describe('Phase 9C: Supabase Auth UI, Verification Distinction & Isolation', () 
     expect(step2Html).toContain('Password *');
     expect(step2Html).toContain('Confirm password *');
     expect(step2Html).toContain('NGO registration number *');
-    expect(step2Html).not.toContain('Developer test locations');
+    expect(step2Html).not.toContain('Sample locations');
     expect(step2Html).not.toContain('Demo mode:');
 
     const onboardingHtml = renderToString(
@@ -175,7 +175,7 @@ describe('Phase 9C: Supabase Auth UI, Verification Distinction & Isolation', () 
     expect(pendingHtml).toContain('Confirmed');
     expect(pendingHtml).toContain('Step 2 · FoodBridge Verification');
     expect(pendingHtml).toContain('Pending Review');
-    expect(pendingHtml).toContain('Phase 9C Scope Notice');
+    expect(pendingHtml).not.toContain('Phase 9C Scope Notice');
 
     const verifiedHtml = renderToString(
       <AccountStatusView

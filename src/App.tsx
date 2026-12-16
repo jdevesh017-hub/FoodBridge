@@ -63,10 +63,10 @@ const ImpactView = lazy(() =>
 );
 
 const ViewFallback = () => (
-  <div className="flex-1 flex items-center justify-center p-12 min-h-[50vh]">
+  <div role="status" className="flex-1 flex items-center justify-center p-12 min-h-[50vh]">
     <div className="flex flex-col items-center gap-3">
       <div className="w-8 h-8 border-3 border-[#183D2B]/20 border-t-[#183D2B] rounded-full animate-spin" />
-      <span className="text-sm font-editorial text-[#647C50]">Loading view...</span>
+      <span className="text-sm text-[#183D2B]">Loading…</span>
     </div>
   </div>
 );
@@ -574,7 +574,6 @@ export default function App() {
       if (role === 'donor') navigateToView('donor_dashboard');
       if (role === 'ngo') navigateToView('ngo_overview');
       if (role === 'volunteer') navigateToView('volunteer_dashboard');
-      showToast(`Switched to ${role.toUpperCase()} Portal (Demo).`, 'info');
     }
   };
 
@@ -1125,20 +1124,21 @@ export default function App() {
         {toasts.map((toast) => (
           <div
             key={toast.id}
-            className={`pointer-events-auto px-4 py-3 rounded-lg shadow-lg border text-xs font-medium flex items-center justify-between gap-3 transition-all transform translate-y-0 ${
+            className={`pointer-events-auto pl-4 pr-1 py-1 rounded-xl shadow-sm border text-sm font-medium flex items-center justify-between gap-3 transition-all transform translate-y-0 ${
               toast.type === 'success'
                 ? 'bg-[#183D2B] text-white border-[#2A523C]'
                 : toast.type === 'error'
                 ? 'bg-red-800 text-white border-red-900'
                 : toast.type === 'warning'
-                ? 'bg-[#C77A54] text-white border-[#a35d3b]'
+                ? 'bg-[#F7F6F0] text-[#252923] border-[#C77A54]'
                 : 'bg-[#252923] text-white border-[#3d4239]'
             }`}
           >
             <span>{toast.message}</span>
             <button
               onClick={() => setToasts((prev) => prev.filter((t) => t.id !== toast.id))}
-              className="text-white/70 hover:text-white"
+              aria-label="Dismiss notification"
+              className="shrink-0 min-h-[44px] min-w-[44px] rounded-lg"
             >
               ✕
             </button>

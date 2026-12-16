@@ -28,7 +28,7 @@ describe('Phase 2 Dedicated Authentication Views', () => {
     expect(html).toContain('Sign In');
     expect(html).toContain('Create an Account');
     expect(html).toContain('Demo authentication:');
-    expect(html).toContain('Developer demo accounts');
+    expect(html).toContain('Try a demo account');
     // Demo shortcut buttons are collapsed by default
     expect(html).not.toContain('Chef Marcus');
     expect(html).not.toContain('type="password"');
@@ -72,7 +72,7 @@ describe('Phase 2 Dedicated Authentication Views', () => {
     expect(html).toContain('Use Current Location');
     expect(html).toContain('Select on Map');
     expect(html).toContain('Advanced: enter coordinates manually');
-    expect(html).toContain('Developer test locations');
+    expect(html).toContain('Sample locations');
     // Hidden by default
     expect(html).not.toContain('id="reg-lat"');
     expect(html).not.toContain('Colaba');

@@ -167,21 +167,21 @@ const ImpactViewContent: React.FC<ImpactViewProps> = ({
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
       {/* Header matching completed dashboards */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-[#E2DFD2] pb-5">
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-[#E2DFD2] pb-5">
         <div className="space-y-1">
           <h1 className="font-editorial text-2xl sm:text-3xl font-bold text-[#183D2B]">
             Our Impact
           </h1>
           <p className="text-sm text-[#50544C] max-w-2xl">
             {isSupabaseMode
-              ? 'Platform-wide surplus redistribution totals aggregated strictly from verified NGO-confirmed delivery receipts.'
-              : 'Platform-wide surplus redistribution totals from NGO-confirmed completed deliveries, with clear separation between demonstration pilot records and live session records.'}
+              ? 'Platform totals from NGO-confirmed receipts.'
+              : 'Compare sample figures and deliveries recorded in this browser.'}
           </p>
         </div>
 
         {/* Source Filter (local_demo) or Live Data Indicator (supabase) */}
         {isSupabaseMode ? (
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#E8EDE2] text-[#183D2B] text-xs font-semibold self-start md:self-auto">
+          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#E8EDE2] text-[#183D2B] text-xs font-semibold self-start lg:self-auto">
             <span>Live Platform Data</span>
             {!loadingRemote && !remoteError && (
               <span className="font-mono">({live.completedRescuesCount})</span>
@@ -191,7 +191,7 @@ const ImpactViewContent: React.FC<ImpactViewProps> = ({
           <div
             role="group"
             aria-label="Impact data source filter"
-            className="inline-flex flex-wrap items-center gap-1 bg-[#E8EDE2] p-1 rounded-lg text-xs self-start md:self-auto w-fit max-w-full"
+            className="inline-flex flex-wrap items-center gap-1 bg-[#E8EDE2] p-1 rounded-lg text-xs self-start lg:self-auto w-fit max-w-full"
           >
             {(
               [
@@ -205,7 +205,7 @@ const ImpactViewContent: React.FC<ImpactViewProps> = ({
                 type="button"
                 onClick={() => setSourceFilter(opt.id)}
                 aria-pressed={sourceFilter === opt.id}
-                className={`px-3 py-1.5 rounded-md font-semibold transition-colors whitespace-nowrap min-h-[36px] cursor-pointer ${
+                className={`px-1.5 sm:px-3 py-1.5 rounded-md font-semibold transition-colors whitespace-nowrap min-h-[44px] cursor-pointer ${
                   sourceFilter === opt.id
                     ? 'bg-white text-[#183D2B]'
                     : 'text-[#50544C] hover:text-[#252923]'
@@ -249,37 +249,14 @@ const ImpactViewContent: React.FC<ImpactViewProps> = ({
         </div>
       ) : (
         <>
-          {/* Explicit Scope + Source Disclosure Banner */}
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#50544C]">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-block px-2 py-0.5 rounded bg-[#E8EDE2] text-[#183D2B] font-semibold text-[11px]">
-                {isSupabaseMode
-                  ? 'Live Platform Data'
-                  : sourceFilter === 'demo'
-                  ? 'Demo Data'
-                  : sourceFilter === 'live'
-                  ? 'Live Records'
-                  : 'Platform-Wide · Combined Breakdown'}
-              </span>
-              {!isSupabaseMode && sourceFilter === 'combined' && (
-                <span>
-                  Includes {formatKg(demo.totalSurplusKgDiverted)} kg from demonstration pilot records
-                  and {formatKg(live.totalSurplusKgDiverted)} kg from live NGO-confirmed deliveries.
-                </span>
-              )}
-              {!isSupabaseMode && sourceFilter === 'demo' && (
-                <span>Showing illustrative pilot baseline records only (excluded from live records).</span>
-              )}
-              {(isSupabaseMode || sourceFilter === 'live') && (
-                <span>
-                  {isSupabaseMode
-                    ? 'Showing verified NGO-confirmed deliveries from live platform records.'
-                    : 'Showing NGO-confirmed completed deliveries created in this browser session.'}
-                </span>
-              )}
-            </div>
-            <span className="text-[11px]">Scope: Platform-wide aggregate</span>
-          </div>
+          {!isSupabaseMode && (
+            <p className="text-sm text-[#50544C]">
+              {sourceFilter === 'combined'
+                ? 'Includes ' + formatKg(demo.totalSurplusKgDiverted) + ' kg of sample data and ' +
+                  formatKg(live.totalSurplusKgDiverted) + ' kg from this browser.'
+                : sourceFilter === 'demo' ? 'Sample data only.' : 'Only NGO-confirmed deliveries in this browser.'}
+            </p>
+          )}
 
       {/* Live Empty State OR Four Primary Impact Metric Cards */}
       {isLiveEmpty ? (
@@ -308,9 +285,9 @@ const ImpactViewContent: React.FC<ImpactViewProps> = ({
           }
         />
       ) : (
-        <section aria-label="Platform impact metrics" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="bg-white p-5 rounded-xl border border-[#E2DFD2] space-y-1.5">
-            <div className="flex items-center justify-between text-xs text-[#647C50]">
+        <section aria-label="Platform impact metrics" className="summary-strip grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-px bg-[#E2DFD2] overflow-hidden rounded-xl border border-[#E2DFD2]">
+          <div className="bg-white p-5 space-y-1.5">
+            <div className="flex items-center justify-between text-sm font-semibold text-[#183D2B] [&>svg]:hidden sm:[&>svg]:block">
               <span>Food Saved (kg)</span>
               <Leaf className="w-4 h-4 text-[#183D2B]" aria-hidden="true" />
             </div>
@@ -321,8 +298,8 @@ const ImpactViewContent: React.FC<ImpactViewProps> = ({
             <p className="text-xs text-[#50544C]">Confirmed delivered food weight</p>
           </div>
 
-          <div className="bg-white p-5 rounded-xl border border-[#E2DFD2] space-y-1.5">
-            <div className="flex items-center justify-between text-xs text-[#647C50]">
+          <div className="bg-white p-5 space-y-1.5">
+            <div className="flex items-center justify-between text-sm font-semibold text-[#183D2B] [&>svg]:hidden sm:[&>svg]:block">
               <span>Estimated Meals</span>
               <HeartHandshake className="w-4 h-4 text-[#C77A54]" aria-hidden="true" />
             </div>
@@ -330,13 +307,12 @@ const ImpactViewContent: React.FC<ImpactViewProps> = ({
               ~{activeStats.totalMealsRedistributed.toLocaleString('en-IN')}
             </p>
             <p className="text-xs text-[#50544C]">
-              Illustrative estimate at {Math.round(MEAL_PORTION_KG * 1000)} g/portion (not
-              confirmed meals consumed)
+              Based on {Math.round(MEAL_PORTION_KG * 1000)} g per portion
             </p>
           </div>
 
-          <div className="bg-white p-5 rounded-xl border border-[#E2DFD2] space-y-1.5">
-            <div className="flex items-center justify-between text-xs text-[#647C50]">
+          <div className="bg-white p-5 space-y-1.5">
+            <div className="flex items-center justify-between text-sm font-semibold text-[#183D2B] [&>svg]:hidden sm:[&>svg]:block">
               <span>Estimated CO₂e Avoided (kg)</span>
               <ShieldCheck className="w-4 h-4 text-[#647C50]" aria-hidden="true" />
             </div>
@@ -345,19 +321,19 @@ const ImpactViewContent: React.FC<ImpactViewProps> = ({
               <span className="text-base font-sans font-normal text-[#50544C]">kg</span>
             </p>
             <p className="text-xs text-[#50544C]">
-              Illustrative {CO2E_ILLUSTRATIVE_FACTOR} kg/kg estimate (not measured emissions)
+              Modelled at {CO2E_ILLUSTRATIVE_FACTOR} kg per kg of food
             </p>
           </div>
 
-          <div className="bg-white p-5 rounded-xl border border-[#E2DFD2] space-y-1.5">
-            <div className="flex items-center justify-between text-xs text-[#647C50]">
+          <div className="bg-white p-5 space-y-1.5">
+            <div className="flex items-center justify-between text-sm font-semibold text-[#183D2B] [&>svg]:hidden sm:[&>svg]:block">
               <span>Completed Deliveries</span>
               <Award className="w-4 h-4 text-[#C77A54]" aria-hidden="true" />
             </div>
             <p className="font-editorial text-3xl font-bold text-[#183D2B] tabular-nums">
               {activeStats.completedRescuesCount.toLocaleString('en-IN')}
             </p>
-            <p className="text-xs text-[#50544C]">NGO-confirmed completed handovers</p>
+            <p className="text-xs text-[#50544C]">Confirmed by NGOs</p>
           </div>
         </section>
       )}
@@ -374,22 +350,13 @@ const ImpactViewContent: React.FC<ImpactViewProps> = ({
                 Your Account Contribution
               </h2>
               <p className="text-xs text-[#50544C]">
-                Scoped strictly to confirmed completed deliveries for{' '}
-                <strong className="text-[#252923]">{accountSummary.organizationOrUserName}</strong>{' '}
-                under the active{' '}
-                <strong className="text-[#252923]">
-                  {sourceFilter === 'demo'
-                    ? 'Demo Data'
-                    : sourceFilter === 'live'
-                    ? 'Live Records'
-                    : 'Combined'}
-                </strong>{' '}
-                filter.
+                Confirmed deliveries for{' '}
+                <strong className="text-[#252923]">{accountSummary.organizationOrUserName}</strong>
+                {!isSupabaseMode && (sourceFilter === 'demo' ? ' · Demo data' :
+                  sourceFilter === 'live' ? ' · This browser' : ' · Combined')}
               </p>
             </div>
-            <span className="text-[11px] font-semibold px-2.5 py-1 rounded bg-[#E8EDE2] text-[#183D2B] capitalize">
-              {accountSummary.role} Scope
-            </span>
+
           </div>
 
           {filteredAccountMetrics.deliveries === 0 ? (
@@ -400,7 +367,7 @@ const ImpactViewContent: React.FC<ImpactViewProps> = ({
             </p>
           ) : (
             <div className="space-y-3">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                 <div className="p-3 rounded-lg bg-[#F7F6F0] border border-[#E2DFD2]">
                   <p className="text-[11px] text-[#647C50]">Food Saved</p>
                   <p className="font-editorial text-xl font-bold text-[#183D2B] tabular-nums">

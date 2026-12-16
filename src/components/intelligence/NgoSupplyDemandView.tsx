@@ -709,10 +709,10 @@ const NgoSupplyDemandViewContent: React.FC<NgoSupplyDemandViewProps> = ({
       <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-[#E2DFD2] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
         <div className="space-y-0.5">
           <p className="font-semibold text-[#183D2B]">
-            Reporting Period: Daily Targets vs. Last 24 Hours Confirmed Receipts
+            Daily Targets vs. Last 24 Hours Confirmed Receipts
           </p>
           <p className="text-[#50544C]">
-            Daily targets include requests due today or later (IST). Coverage compares each category with the last 24 hours of receipts. It does not allocate deliveries to individual requests.
+            Includes requests due today or later (IST). Receipts count toward each category, not individual requests.
           </p>
         </div>
 
@@ -738,7 +738,7 @@ const NgoSupplyDemandViewContent: React.FC<NgoSupplyDemandViewProps> = ({
 
       {/* 3 Compact Primary Metrics (Normalized 24h Period) */}
       <section aria-label="Daily supply and demand metrics" className="space-y-2.5">
-        <div className="bg-white border border-[#E2DFD2] rounded-xl grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[#E2DFD2]">
+        <div className="summary-strip bg-white border border-[#E2DFD2] rounded-xl grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[#E2DFD2]">
           <div className="p-5 space-y-1">
             <p className="text-xs font-medium text-[#647C50]">Food Requested</p>
             <p className="font-editorial text-3xl font-bold text-[#183D2B] tabular-nums">
@@ -787,8 +787,8 @@ const NgoSupplyDemandViewContent: React.FC<NgoSupplyDemandViewProps> = ({
                 Demo Data
               </span>
               <span>
-                Includes {formatKg(supplyDemand.demoDemandKg)} kg/day from pilot requests and{' '}
-                {formatKg(supplyDemand.liveDemandKg)} kg/day from your live requests.
+                Includes {formatKg(supplyDemand.demoDemandKg)} kg/day from sample requests and{' '}
+                {formatKg(supplyDemand.liveDemandKg)} kg/day from your requests.
               </span>
             </div>
           ) : (

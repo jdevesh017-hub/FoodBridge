@@ -15,5 +15,6 @@ supabase/.branches/
 /screenshots/phase10d-staging/
 /screenshots/phase11-staging/
 /screenshots/phase12-staging/
+/screenshots/phase13/
 /scripts/*.tmp.*
 /scripts/fb-verify-*.mjs

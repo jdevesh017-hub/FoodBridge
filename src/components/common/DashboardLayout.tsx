@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { LogOut, Menu, User, X } from 'lucide-react';
 import { UserRole } from '../../types';
 
@@ -48,15 +48,21 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
 }) => {
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
+  const drawer = useRef<HTMLDialogElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!mobileDrawerOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setMobileDrawerOpen(false);
-      }
+    const dialog = drawer.current!;
+    const opener = trigger.current;
+    const desktop = window.matchMedia('(min-width: 768px)');
+    const dismiss = () => setMobileDrawerOpen(false);
+    dialog.showModal();
+    desktop.addEventListener('change', dismiss);
+    return () => {
+      desktop.removeEventListener('change', dismiss);
+      dialog.close();
+      opener?.focus({preventScroll: true});
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
   }, [mobileDrawerOpen]);
 
   const primaryItems = navItems.filter((item) => item.section !== 'secondary');
@@ -165,10 +171,11 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     <div className="flex-1 flex flex-col bg-[#F7F6F0] min-h-0">
       {/* Compact Workspace Top Header */}
       <header className="sticky top-0 z-30 bg-[#F7F6F0]/95 backdrop-blur-md border-b border-[#E2DFD2]">
-        <div className="px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <div className="px-4 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-4">
+          <div className="flex items-center gap-1 sm:gap-2.5 shrink-0">
             <button
               type="button"
+              ref={trigger}
               onClick={() => setMobileDrawerOpen(!mobileDrawerOpen)}
               className="md:hidden min-w-[44px] min-h-[44px] flex items-center justify-center -ml-2 text-[#183D2B] rounded-lg hover:bg-[#E8EDE2]/60 focus-visible:ring-2 focus-visible:ring-[#183D2B] focus-visible:outline-none cursor-pointer"
               aria-label={mobileDrawerOpen ? 'Close navigation drawer' : 'Open navigation drawer'}
@@ -210,9 +217,9 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                 Pending Verification
               </span>
             )}
-            <div className="flex items-center gap-2 bg-white border border-[#E2DFD2] px-3 py-1.5 rounded-lg min-w-0">
-              <User className="w-4 h-4 text-[#183D2B] shrink-0" aria-hidden="true" />
-              <div className="text-left min-w-0 leading-tight">
+            <div className="flex items-center gap-2 sm:bg-white sm:border border-[#E2DFD2] sm:px-3 py-1.5 rounded-lg min-w-0">
+              <User className="hidden sm:block w-4 h-4 text-[#183D2B] shrink-0" aria-hidden="true" />
+              <div className="text-right sm:text-left min-w-0 leading-tight">
                 <p className="text-xs font-semibold text-[#183D2B] truncate max-w-[130px] sm:max-w-[200px]">
                   {userName || organizationName || 'Account'}
                 </p>
@@ -238,14 +245,11 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
 
         {/* Mobile Collapsible Navigation Drawer */}
         {mobileDrawerOpen && (
-          <div className="md:hidden fixed inset-0 z-40 flex">
-            <div
-              className="fixed inset-0 bg-black/40"
-              aria-hidden="true"
-              onClick={() => setMobileDrawerOpen(false)}
-            />
+          <dialog ref={drawer} aria-label="Mobile portal navigation"
+            className="fixed inset-0 m-0 h-dvh w-full max-w-none max-h-none bg-transparent backdrop:bg-black/40"
+            onCancel={() => setMobileDrawerOpen(false)}
+            onClick={event => { if (event.target === event.currentTarget) setMobileDrawerOpen(false); }}>
             <aside
-              aria-label="Mobile portal navigation"
               className="relative z-10 w-72 max-w-[82vw] bg-white border-r border-[#E2DFD2] h-full flex flex-col overflow-y-auto"
             >
               <div className="h-16 px-4 flex items-center justify-between border-b border-[#E2DFD2]">
@@ -265,7 +269,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
                 {renderNavList()}
               </div>
             </aside>
-          </div>
+          </dialog>
         )}
 
         {/* Workspace Main Content */}

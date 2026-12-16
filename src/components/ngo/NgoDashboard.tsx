@@ -1154,7 +1154,7 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
             <>
               {/* 3 Compact Statistics (No Double Counting) */}
           <section aria-label="NGO summary statistics" className="space-y-2.5">
-            <div className="bg-white border border-[#E2DFD2] rounded-xl grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[#E2DFD2]">
+            <div className="summary-strip bg-white border border-[#E2DFD2] rounded-xl grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[#E2DFD2]">
               <div className="p-5 space-y-1">
                 <p className="text-xs font-medium text-[#647C50]">Active Claims</p>
                 <p className="font-editorial text-3xl font-bold text-[#183D2B] tabular-nums">
@@ -1195,8 +1195,8 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
                   Demo Data
                 </span>
                 <span>
-                  Includes {formatKg(demoFoodReceivedKg)} kg from sample pilot records and{' '}
-                  {formatKg(actualFoodReceivedKg)} kg from live session records.
+                  Includes {formatKg(demoFoodReceivedKg)} kg of sample data and{' '}
+                  {formatKg(actualFoodReceivedKg)} kg from this browser.
                 </span>
               </div>
             ) : (

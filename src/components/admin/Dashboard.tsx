@@ -50,11 +50,11 @@ export function Dashboard({data, open}: {data: Snapshot; open: (item: Row) => vo
 
   return <>
     <nav aria-label="Administration" className="border-b border-[#E8EDE2] bg-white">
-      <div className="max-w-6xl mx-auto flex px-2 sm:px-6 justify-between sm:justify-start sm:gap-8">
+      <div className="max-w-6xl mx-auto flex px-4 sm:px-6 justify-between sm:justify-start sm:gap-8">
         {pages.map(name=>{
           const Icon = tabs[name];
           return <button key={name} aria-current={page===name ? 'page' : undefined} onClick={()=>go(name)}
-            className={'flex items-center gap-2 px-1 sm:px-2 py-4 text-xs sm:text-sm font-semibold border-b-2 ' +
+            className={'flex items-center gap-2 sm:px-2 py-4 text-xs sm:text-sm font-semibold border-b-2 ' +
               (page===name ? 'text-[#183D2B] border-[#C77A54]' : 'border-transparent text-[#50544C] hover:text-[#183D2B]')}>
             <Icon className="hidden sm:block" size={16}/>{name}
           </button>;
