@@ -108,18 +108,20 @@ export const AccountStatusView: React.FC<AccountStatusViewProps> = ({
               ) : (
                 <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#C77A54] bg-[#C77A54]/10 border border-[#C77A54]/30 px-2.5 py-0.5 rounded-full whitespace-nowrap shrink-0">
                   <Clock className="w-3.5 h-3.5 text-[#C77A54]" aria-hidden="true" />
-                  Pending Review
+                  {user.reviewHold === 'suspended' ? 'Suspended' : user.reviewHold === 'rejected' ? 'Declined' : 'Pending Review'}
                 </span>
               )}
             </div>
             <p className="text-sm text-[#252923] font-medium">
               {user.verified
                 ? 'Your organization or courier account is verified by a FoodBridge administrator.'
+                : user.reviewHold ? 'Contact the administrator to request a review.'
                 : 'Awaiting administrator approval before restricted food operations are unlocked.'}
             </p>
             <p className="text-xs text-[#50544C]">
               {user.verified
                 ? 'Database permissions allow operational requests once live dashboard sync is connected.'
+                : user.reviewHold ? 'Your account has read-only access.'
                 : 'New accounts remain pending until reviewed through server-side administrative approval.'}
             </p>
           </div>

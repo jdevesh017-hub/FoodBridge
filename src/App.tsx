@@ -415,7 +415,7 @@ export default function App() {
       if (resolved.profile?.verified) {
         showToast('Your account is verified.', 'success');
       } else {
-        showToast('Account status checked. Administrator verification is still pending.', 'info');
+        showToast(resolved.profile?.reviewHold ? 'Account status updated.' : 'Account status checked. Administrator verification is still pending.', 'info');
       }
     } catch (err) {
       showToast(
@@ -833,13 +833,13 @@ export default function App() {
             )}
             <div className="space-y-0.5">
               <p className="font-semibold text-[#183D2B]">
-                {isVerified
-                  ? 'Account Verified · Operational Sync Pending (Phase 9C Read-Only Mode)'
+                {session.profile.reviewHold === 'suspended' ? 'Account suspended'
+                  : session.profile.reviewHold === 'rejected' ? 'Verification declined'
                   : 'Email Confirmed · Pending FoodBridge Administrator Verification'}
               </p>
               <p className="text-[#50544C]">
-                {isVerified
-                  ? 'Live operational writes (posting food, claiming lots, accepting deliveries, and demand updates) remain disabled until Phase 9D database wiring. Local demo data is disabled.'
+                {session.profile.reviewHold
+                  ? 'Your account has read-only access. Contact the administrator for review.'
                   : 'You have read-only access while an administrator reviews your account. Operational writes remain disabled until approved.'}
               </p>
             </div>

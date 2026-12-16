@@ -197,6 +197,7 @@ export class SupabaseBackendProvider implements IBackendProvider {
       lng: profileRow.lng,
       serviceRadiusKm,
       verified: Boolean(profileRow.verified) && orgVerified,
+      reviewHold: profileRow.review_hold ?? undefined,
       isDemoUser: false,
     };
   }

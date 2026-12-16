@@ -255,6 +255,7 @@ export interface UserProfile {
   lat: number;
   lng: number;
   verified: boolean;
+  reviewHold?: 'suspended' | 'rejected';
   isDemoUser?: boolean;           // Distinguishes pre-seeded demo accounts from registered users
   serviceRadiusKm?: number;      // For volunteers
   ngoRegistrationNumber?: string; // For NGOs

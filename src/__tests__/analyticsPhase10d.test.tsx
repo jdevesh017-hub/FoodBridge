@@ -405,7 +405,8 @@ describe.runIf(CAN_RUN_STAGING_ANALYTICS)(
               .eq('is_demo_data', false)
               .eq('donations.origin', 'user_created')
               .eq('donations.status', 'delivered')
-              .gt('delivered_kg', 0).lte('delivered_at', new Date().toISOString());
+              // Compare server-created receipts against the same database clock as migration 015.
+              .gt('delivered_kg', 0).lte('delivered_at', 'now');
             if (rowsError) throw rowsError;
             const { data: openDisputes, error: disputesError } = await admin
               .from('discrepancy_reports')
