@@ -827,6 +827,10 @@ describe.runIf(CAN_RUN_STAGING_VOLUNTEER)(
               )
             ).success
           ).toBe(true);
+          const beforeCancellation = await ngoA.provider.reservations.releaseReservation(
+            donId4, ngoA.userId, 'Release while a volunteer is active'
+          );
+          expect(beforeCancellation.success).toBe(false);
           const [racePickup, raceCancel, raceRelease] = await Promise.all([
             winner.provider.deliveries.confirmPickup(
               donId4,
@@ -848,13 +852,20 @@ describe.runIf(CAN_RUN_STAGING_VOLUNTEER)(
             ),
           ]);
           expect(racePickup.success !== raceCancel.success).toBe(true);
-          expect(raceRelease.success).toBe(false);
-          const { data: lot4Row } = await admin
+          // Migration 013 allows release if cancellation acquired the row lock first.
+          // Pickup must always exclude release, regardless of the order of the requests.
+          if (raceRelease.success) expect(raceCancel.success).toBe(true);
+          const { data: lot4Row, error: lot4Error } = await admin
             .from('donations')
-            .select('status')
+            .select('status,reservations(status),volunteer_assignments(status)')
             .eq('id', donId4)
             .single();
-          expect(lot4Row?.status).toBe(racePickup.success ? 'picked_up' : 'volunteer_cancelled');
+          expect(lot4Error).toBeNull();
+          expect(lot4Row).toEqual({
+            status: racePickup.success ? 'picked_up' : raceRelease.success ? 'available' : 'volunteer_cancelled',
+            reservations: [{ status: raceRelease.success ? 'released' : 'active' }],
+            volunteer_assignments: [{ status: raceCancel.success ? 'cancelled_by_volunteer' : 'active' }],
+          });
 
           // Lot 5: Verification revocation recovery, exact threshold boundaries, and anonymous denial
           const anonClient = createClient(TEST_STAGING_URL, TEST_STAGING_ANON_KEY, {

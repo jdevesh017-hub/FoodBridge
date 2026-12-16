@@ -1,3 +1,5 @@
+import { createRefreshSubscriber } from './realtimeRefresh';
+import { CLAIMED_ACTIVE_STATUSES, DELIVERY_ACTIVE_STATUSES, DONOR_ACTIVE_STATUSES } from '../activeStatuses';
 import { SupabaseClient } from '@supabase/supabase-js';
 import {
   AuditEvent,
@@ -87,6 +89,7 @@ function throwIfSupabaseError(
 export class SupabaseBackendProvider implements IBackendProvider {
   public readonly mode = 'supabase' as const;
   public readonly client: SupabaseClient;
+  public readonly subscribeRefresh: ReturnType<typeof createRefreshSubscriber>;
 
   constructor(
     config: SupabasePublicConfig,
@@ -101,6 +104,25 @@ export class SupabaseBackendProvider implements IBackendProvider {
     }
   ) {
     this.client = createFoodBridgeSupabaseClient(config, options);
+    this.subscribeRefresh = createRefreshSubscriber(this.client);
+  }
+
+  // Shared pages have a sidebar but no dashboard supplying its count.
+  async getActiveCount(role: 'donor' | 'ngo' | 'volunteer', id: string) {
+    const table = this.client.from('donations');
+    const options = { count: 'exact', head: true } as const;
+    const query = role === 'donor'
+      ? table.select('id', options).eq('donor_id', id).in('status', DONOR_ACTIVE_STATUSES)
+      : role === 'ngo'
+        ? table.select('id,reservations!inner(ngo_id)', options)
+            .eq('reservations.ngo_id', id).eq('reservations.status', 'active')
+            .in('status', CLAIMED_ACTIVE_STATUSES)
+        : table.select('id,volunteer_assignments!inner(volunteer_id)', options)
+            .eq('volunteer_assignments.volunteer_id', id).eq('volunteer_assignments.status', 'active')
+            .in('status', DELIVERY_ACTIVE_STATUSES);
+    const { count, error } = await query;
+    throwIfSupabaseError(error, 'Failed to count active donations');
+    return count ?? 0;
   }
 
   private async loadAuthoritativeProfile(userId: string): Promise<UserProfile | null> {
@@ -471,12 +493,16 @@ export class SupabaseBackendProvider implements IBackendProvider {
     },
 
     onAuthStateChange: (listener) => {
+      let generation = 0;
       const { data } = this.client.auth.onAuthStateChange((event) => {
+        const current = ++generation;
         // Defer async session resolution outside GoTrue callback lock
         setTimeout(() => {
           void (async () => {
             try {
+              if (generation !== current) return;
               const resolved = await this.auth.getCurrentSession();
+              if (generation !== current) return;
               const mappedEvent: AuthChangeEventType = resolved.sessionExpired
                 ? 'SESSION_EXPIRED'
                 : event === 'PASSWORD_RECOVERY'
@@ -495,7 +521,10 @@ export class SupabaseBackendProvider implements IBackendProvider {
           })();
         }, 0);
       });
-      return () => data.subscription.unsubscribe();
+      return () => {
+        ++generation;
+        data.subscription.unsubscribe();
+      };
     },
 
     signOut: async () => {
@@ -788,13 +817,7 @@ export class SupabaseBackendProvider implements IBackendProvider {
       const { data, error } = await this.client
         .from('donations')
         .select(DONATION_EMBEDDED_SELECT)
-        .in('status', [
-          'assigned',
-          'arrived_at_donor',
-          'picked_up',
-          'in_transit',
-          'awaiting_ngo_confirmation',
-        ])
+        .in('status', DELIVERY_ACTIVE_STATUSES)
         .order('updated_at', { ascending: false });
       throwIfSupabaseError(error, 'Failed to fetch active deliveries');
       return (data || [])

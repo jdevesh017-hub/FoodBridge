@@ -1,3 +1,4 @@
+import { useRefreshRevision } from '../../hooks/useRealtimeRefresh';
 import { confirmedDeliveries, getConfirmedDeliveredKg, estimateMealsFromKg } from '../../services/confirmedDelivery';
 import React, { useEffect, useRef, useState } from 'react';
 import { volunteerService, calculateDistanceKm } from '../../services/volunteerService';
@@ -231,10 +232,12 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
     () => resolveBackendMode() === 'supabase'
   );
   const [loadError, setLoadError] = useState<string | null>(null);
+  const revision = useRefreshRevision(
+    initialTab === 'overview' || initialTab === 'available' ? 'workspace' : 'account'
+  );
   const [reloadNonce, setReloadNonce] = useState(0);
   const loadSeqRef = useRef(0);
   const prevVolunteerIdRef = useRef<string | null>(null);
-  const prevInitialTabRef = useRef(initialTab);
   const contactSeqRef = useRef(0);
 
   // Scoped contact phone lookup via get_donation_contact_info RPC in Supabase mode
@@ -390,15 +393,11 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
           setLoadingVolunteerData(false);
         }
       });
-  }, [isSupabaseMode, volunteerId, volunteerLat, volunteerLng, reloadNonce, onActiveCountChange]);
+    return () => { ++loadSeqRef.current; };
+  }, [isSupabaseMode, volunteerId, volunteerLat, volunteerLng, initialTab, reloadNonce, revision, onActiveCountChange]);
 
   useEffect(() => {
-    const tabChanged = prevInitialTabRef.current !== initialTab;
-    prevInitialTabRef.current = initialTab;
     setActiveTab(initialTab);
-    if (tabChanged && isSupabaseMode && volunteerId) {
-      setReloadNonce((n) => n + 1);
-    }
   }, [initialTab, isSupabaseMode, volunteerId]);
 
   useEffect(() => {

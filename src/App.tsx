@@ -4,6 +4,7 @@
  */
 
 import { useState, useEffect, useCallback, useMemo, lazy, Suspense } from 'react';
+import { RefreshContext, useRealtimeRefresh } from './hooks/useRealtimeRefresh';
 import { FoodDonation, UserProfile, UserRole } from './types';
 import { storageAdapter } from './services/storageAdapter';
 import { authService } from './services/authService';
@@ -652,6 +653,34 @@ export default function App() {
     }
   }, [currentView]);
 
+  const accountId = session.profile?.id;
+  const revisions = useRealtimeRefresh(
+    authInitializing ? null : supabaseProvider,
+    accountId,
+    session.role,
+    ['landing', 'how_it_works', 'impact'].includes(currentView)
+  );
+
+  useEffect(() => {
+    setSupabaseDonorActiveCount(0);
+    setSupabaseNgoActiveCount(0);
+    setSupabaseVolunteerActiveCount(0);
+    setAuditingDonation(null);
+  }, [accountId]);
+
+  const sharedView = ['intelligence', 'safety', 'impact', 'account_status'].includes(currentView);
+  useEffect(() => {
+    const role = session.role;
+    if (!sharedView || !accountId || role === 'public' || !supabaseProvider?.getActiveCount) return;
+    let active = true;
+    const update = role === 'donor' ? setSupabaseDonorActiveCount
+      : role === 'ngo' ? setSupabaseNgoActiveCount : setSupabaseVolunteerActiveCount;
+    void supabaseProvider.getActiveCount(role, accountId)
+      .then((count) => { if (active) update(count); })
+      .catch(() => { /* Keep the previous count until the next refresh. */ });
+    return () => { active = false; };
+  }, [sharedView, accountId, session.role, supabaseProvider, revisions.account]);
+
   if (backendSetup.error) {
     return (
       <div className="min-h-screen bg-[#F7F6F0] text-[#252923] flex items-center justify-center p-6">
@@ -973,6 +1002,7 @@ export default function App() {
           <>
             {renderSupabaseStatusBanner()}
             <WasteIntelligenceDashboard
+              key={accountId}
               currentUser={session.profile}
               currentRole={session.role}
               onNavigate={handleNavigate}
@@ -986,6 +1016,7 @@ export default function App() {
 
         {currentView === 'impact' && (
           <ImpactView
+            key={accountId}
             currentUser={session.profile}
             currentRole={session.role}
             onNavigate={handleNavigate}
@@ -994,6 +1025,10 @@ export default function App() {
       </Suspense>
     );
   };
+
+  const workspace = (
+    <RefreshContext.Provider value={revisions}>{renderWorkspaceContent()}</RefreshContext.Provider>
+  );
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F7F6F0] text-[#252923]">
@@ -1024,7 +1059,7 @@ export default function App() {
           onSignOut={handleSignOut}
           onBeforeNavigate={confirmDiscardUnsavedChanges}
         >
-          {renderWorkspaceContent()}
+          {workspace}
         </DashboardLayout>
       ) : isNgoWorkspace ? (
         <DashboardLayout
@@ -1039,7 +1074,7 @@ export default function App() {
           onLogoClick={() => handleNavigate('ngo_overview')}
           onSignOut={handleSignOut}
         >
-          {renderWorkspaceContent()}
+          {workspace}
         </DashboardLayout>
       ) : isVolunteerWorkspace ? (
         <DashboardLayout
@@ -1054,7 +1089,7 @@ export default function App() {
           onLogoClick={() => handleNavigate('volunteer_dashboard')}
           onSignOut={handleSignOut}
         >
-          {renderWorkspaceContent()}
+          {workspace}
         </DashboardLayout>
       ) : (
         <>
@@ -1069,7 +1104,7 @@ export default function App() {
             />
           )}
 
-          <main className="flex-1">{renderWorkspaceContent()}</main>
+          <main className="flex-1">{workspace}</main>
 
           {!isAuthView && <Footer onNavigate={handleNavigate} />}
         </>

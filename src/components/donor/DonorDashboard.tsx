@@ -1,3 +1,5 @@
+import { useRefreshRevision } from '../../hooks/useRealtimeRefresh';
+import { DONOR_ACTIVE_STATUSES as ACTIVE_STATUSES } from '../../backend/activeStatuses';
 import { confirmedDeliveries, getConfirmedDeliveredKg } from '../../services/confirmedDelivery';
 import React, { useState, useEffect, useRef } from 'react';
 import { donationService } from '../../services/donationService';
@@ -42,16 +44,6 @@ interface OverflowMenuState {
   top: number;
   right: number;
 }
-
-const ACTIVE_STATUSES = [
-  'available',
-  'reserved',
-  'assigned',
-  'arrived_at_donor',
-  'picked_up',
-  'in_transit',
-  'awaiting_ngo_confirmation',
-];
 
 const HISTORY_STATUSES = [
   'delivered',
@@ -111,6 +103,7 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
     () => resolveBackendMode() === 'supabase'
   );
   const [loadError, setLoadError] = useState<string | null>(null);
+  const revision = useRefreshRevision('workspace');
   const [reloadNonce, setReloadNonce] = useState(0);
   const loadSeqRef = useRef(0);
   const prevDonorIdRef = useRef<string | null>(null);
@@ -183,7 +176,8 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
           setLoadingDonations(false);
         }
       });
-  }, [isSupabaseMode, donorId, reloadNonce, onActiveCountChange]);
+    return () => { ++loadSeqRef.current; };
+  }, [isSupabaseMode, donorId, reloadNonce, revision, onActiveCountChange]);
 
   useEffect(() => {
     if (!isSupabaseMode) return;
@@ -434,7 +428,6 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
           }
           setEditingDonation(null);
           setActiveTab('donations');
-          triggerRemoteReload(false);
           onNavigate('donor_donations');
         }}
         onShowToast={onShowToast}

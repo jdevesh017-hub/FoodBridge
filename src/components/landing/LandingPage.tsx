@@ -1,3 +1,4 @@
+import { useRefreshRevision } from '../../hooks/useRealtimeRefresh';
 import React, { useEffect, useState } from 'react';
 import { impactService } from '../../services/impactService';
 import { formatKg } from '../../services/analyticsService';
@@ -22,12 +23,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const [liveImpact, setLiveImpact] = useState<ImpactStatistics | null>(null);
   const [loadingLiveImpact, setLoadingLiveImpact] = useState<boolean>(isSupabaseMode);
   const [liveImpactError, setLiveImpactError] = useState<string | null>(null);
+  const revision = useRefreshRevision('impact');
   const [impactRetryTick, setImpactRetryTick] = useState(0);
 
   useEffect(() => {
     if (!isSupabaseMode) return;
     let active = true;
-    setLoadingLiveImpact(true);
     void getBackendProviderAsync()
       .then((provider) => provider.publicImpact.getPublicImpactSummary())
       .then((stats) => {
@@ -48,7 +49,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     return () => {
       active = false;
     };
-  }, [isSupabaseMode, impactRetryTick]);
+  }, [isSupabaseMode, impactRetryTick, revision]);
 
   const summary = !isSupabaseMode ? impactService.getCombinedImpactSummary() : null;
   const demoStats = summary?.demoBaseline;
@@ -207,7 +208,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     <span className="text-red-800">{liveImpactError}</span>
                     <button
                       type="button"
-                      onClick={() => setImpactRetryTick((n) => n + 1)}
+                      onClick={() => { setLoadingLiveImpact(true); setImpactRetryTick((n) => n + 1); }}
                       className="font-semibold text-[#183D2B] underline cursor-pointer"
                     >
                       Retry

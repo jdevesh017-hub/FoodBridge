@@ -1,3 +1,4 @@
+import { useRefreshRevision } from '../../hooks/useRealtimeRefresh';
 import { isActiveDemand, reportingDay } from '../../services/confirmedDelivery';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -87,6 +88,7 @@ const NgoSupplyDemandViewContent: React.FC<NgoSupplyDemandViewProps> = ({
   const [remoteDonations, setRemoteDonations] = useState<FoodDonation[]>([]);
   const [loadingRequests, setLoadingRequests] = useState<boolean>(isSupabaseMode);
   const [loadRequestsError, setLoadRequestsError] = useState<string | null>(null);
+  const revision = useRefreshRevision('analytics');
   const [reloadNonce, setReloadNonce] = useState(0);
   const loadSeqRef = useRef(0);
   const createRequestIdRef = useRef<string>('');
@@ -143,7 +145,7 @@ const NgoSupplyDemandViewContent: React.FC<NgoSupplyDemandViewProps> = ({
         }
       });
     return () => { ++loadSeqRef.current; };
-  }, [isSupabaseMode, user.id, user.role, reloadNonce]);
+  }, [isSupabaseMode, user.id, user.role, reloadNonce, revision]);
 
   const effectiveOrigin = isSupabaseMode ? 'user_created' : dataOrigin;
   const authScope = analyticsService.resolveAuthorizedFilter('ngo', user, {

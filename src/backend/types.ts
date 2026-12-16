@@ -270,7 +270,12 @@ export interface IAsyncPublicImpactGateway {
   getMyImpactSummary?(): Promise<AccountImpactSummary | null>;
 }
 
+export type RefreshScope = 'impact' | { id: string; role: Exclude<UserRole, 'public'> };
+export type RefreshReason = 'account' | 'pool' | 'demand' | 'impact';
+
 export interface IBackendProvider {
+  subscribeRefresh?(scope: RefreshScope, refresh: (reason: RefreshReason) => void): () => void;
+  getActiveCount?(role: Exclude<UserRole, 'public'>, id: string): Promise<number>;
   readonly mode: BackendMode;
   readonly auth: IAsyncAuthGateway;
   readonly donations: IAsyncDonationRepository;

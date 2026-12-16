@@ -1,3 +1,4 @@
+import { useRefreshRevision } from '../../hooks/useRealtimeRefresh';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -61,6 +62,7 @@ const ImpactViewContent: React.FC<ImpactViewProps> = ({
     useState<AccountContributionSummary | null>(null);
   const [loadingRemote, setLoadingRemote] = useState<boolean>(isSupabaseMode);
   const [remoteError, setRemoteError] = useState<string | null>(null);
+  const revision = useRefreshRevision('impact');
   const [reloadNonce, setReloadNonce] = useState(0);
   const loadSeqRef = useRef(0);
 
@@ -71,9 +73,7 @@ const ImpactViewContent: React.FC<ImpactViewProps> = ({
 
   useEffect(() => {
     if (!isSupabaseMode) return;
-    setRemoteAccountSummary(null);
     setRemoteError(null);
-    setLoadingRemote(true);
 
     const seq = ++loadSeqRef.current;
     void getBackendProviderAsync()
@@ -110,7 +110,7 @@ const ImpactViewContent: React.FC<ImpactViewProps> = ({
         }
       });
     return () => { ++loadSeqRef.current; };
-  }, [isSupabaseMode, currentUserId, currentRole, reloadNonce]);
+  }, [isSupabaseMode, currentUserId, currentRole, reloadNonce, revision]);
 
   const summary = !isSupabaseMode ? impactService.getCombinedImpactSummary() : null;
   const demo = isSupabaseMode || !summary ? ZERO_LIVE_IMPACT : summary.demoBaseline;
@@ -241,7 +241,7 @@ const ImpactViewContent: React.FC<ImpactViewProps> = ({
           </div>
           <button
             type="button"
-            onClick={() => setReloadNonce((n) => n + 1)}
+            onClick={() => { setLoadingRemote(true); setReloadNonce((n) => n + 1); }}
             className="min-h-[40px] px-4 py-2 text-xs font-semibold text-white bg-[#183D2B] hover:bg-[#254F38] rounded-lg shrink-0 cursor-pointer"
           >
             Retry

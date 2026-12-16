@@ -1,3 +1,5 @@
+import { useRefreshRevision } from '../../hooks/useRealtimeRefresh';
+import { CLAIMED_ACTIVE_STATUSES } from '../../backend/activeStatuses';
 import { confirmedDeliveries, getConfirmedDeliveredKg, reportingDay } from '../../services/confirmedDelivery';
 import React, { useEffect, useRef, useState } from 'react';
 import { donationService } from '../../services/donationService';
@@ -54,17 +56,6 @@ interface NgoDashboardProps {
   onActiveCountChange?: (count: number) => void;
   initialTab?: 'overview' | 'discover' | 'reservations' | 'deliveries' | 'history';
 }
-
-const CLAIMED_ACTIVE_STATUSES = [
-  'reserved',
-  'assigned',
-  'arrived_at_donor',
-  'picked_up',
-  'in_transit',
-  'awaiting_ngo_confirmation',
-  'delivery_issue',
-  'disputed',
-];
 
 const INCOMING_DELIVERY_STATUSES = [
   'assigned',
@@ -148,6 +139,9 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
     () => resolveBackendMode() === 'supabase'
   );
   const [loadError, setLoadError] = useState<string | null>(null);
+  const revision = useRefreshRevision(
+    initialTab === 'overview' || initialTab === 'discover' ? 'workspace' : 'account'
+  );
   const [reloadNonce, setReloadNonce] = useState(0);
   const loadSeqRef = useRef(0);
   const prevNgoIdRef = useRef<string | null>(null);
@@ -291,7 +285,8 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
           setLoadingDonations(false);
         }
       });
-  }, [isSupabaseMode, ngoId, reloadNonce, onActiveCountChange]);
+    return () => { ++loadSeqRef.current; };
+  }, [isSupabaseMode, ngoId, initialTab, reloadNonce, revision, onActiveCountChange]);
 
   useEffect(() => {
     const tabChanged = prevInitialTabRef.current !== initialTab;
@@ -316,9 +311,6 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
         setClaimsFilter('in_transit');
       } else if (initialTab === 'reservations') {
         setClaimsFilter('all');
-      }
-      if (tabChanged && isSupabaseMode && ngoId) {
-        setReloadNonce((n) => n + 1);
       }
     }
     setExpandedRouteClaimId(null);

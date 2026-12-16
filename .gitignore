@@ -13,5 +13,6 @@ supabase/.branches/
 
 # Local QA captures and disposable runners. Keep versioned baseline screenshots.
 /screenshots/phase10d-staging/
+/screenshots/phase11-staging/
 /scripts/*.tmp.*
 /scripts/fb-verify-*.mjs

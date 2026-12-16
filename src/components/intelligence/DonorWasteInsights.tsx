@@ -1,3 +1,4 @@
+import { useRefreshRevision } from '../../hooks/useRealtimeRefresh';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnalyticsTimeRange, FoodCategory, FoodDonation, UserProfile } from '../../types';
 import { analyticsService, formatKg, MEAL_PORTION_KG } from '../../services/analyticsService';
@@ -50,6 +51,7 @@ const DonorWasteInsightsContent: React.FC<DonorWasteInsightsProps> = ({ user, on
   const [remoteDonations, setRemoteDonations] = useState<FoodDonation[]>([]);
   const [loadingRemote, setLoadingRemote] = useState<boolean>(isSupabaseMode);
   const [remoteError, setRemoteError] = useState<string | null>(null);
+  const revision = useRefreshRevision('analytics');
   const [reloadNonce, setReloadNonce] = useState(0);
   const loadSeqRef = useRef(0);
 
@@ -96,7 +98,7 @@ const DonorWasteInsightsContent: React.FC<DonorWasteInsightsProps> = ({ user, on
         }
       });
     return () => { ++loadSeqRef.current; };
-  }, [isSupabaseMode, user.id, user.role, reloadNonce]);
+  }, [isSupabaseMode, user.id, user.role, reloadNonce, revision]);
 
   const effectiveOrigin = isSupabaseMode ? 'user_created' : dataOrigin;
   const authScope = analyticsService.resolveAuthorizedFilter('donor', user, {
