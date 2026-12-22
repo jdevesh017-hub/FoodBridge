@@ -533,9 +533,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           {/* Concise Mode Notice */}
           {isSupabaseMode ? (
             <p className="text-xs text-[#50544C] border-t border-[#E2DFD2] pt-3">
-              <span className="font-semibold text-[#183D2B]">Account verification:</span> Email
-              confirmation activates sign-in; FoodBridge administrator approval is required before
-              operational actions.
+              <span className="font-semibold text-[#183D2B]">Account access:</span> Email
+              confirmation activates sign-in when enabled; approved Donor, NGO, and Volunteer accounts
+              gain immediate portal access.
             </p>
           ) : (
             <p className="text-xs text-[#50544C] border-t border-[#E2DFD2] pt-3">

@@ -1,5 +1,7 @@
 # FoodBridge controlled Vercel preview
 
+For the December college presentation only, use the [temporary demonstration instructions](COLLEGE_DEMO.md). The closed-signup setup below remains the default.
+
 Use a dedicated Vercel project for `foodbridge-v2` and the Supabase project **foodbridge-staging** (`jdisncivvwdltxexwith`). Keep the production database, GitHub default branch and local demo settings unchanged. These instructions start after release approval.
 
 ## 1. Clear the release blockers

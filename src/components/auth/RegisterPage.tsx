@@ -378,8 +378,8 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                 Required before you can sign in and initialize your profile.
               </p>
               <p>
-                <span className="font-semibold text-[#183D2B]">2. Account verification:</span>{' '}
-                New accounts remain pending administrator approval before operational food actions are enabled.
+                <span className="font-semibold text-[#183D2B]">2. Participant status:</span>{' '}
+                Approved Donor, NGO, and Volunteer accounts gain immediate portal access after confirmation.
               </p>
             </div>
 
@@ -880,8 +880,8 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                 {/* Concise Mode Notice */}
                 {isSupabaseMode ? (
                   <p className="text-xs text-[#50544C] pt-1">
-                    <span className="font-semibold text-[#183D2B]">Verification:</span> Email confirmation
-                    is required first; new accounts stay pending FoodBridge administrator approval.
+                    <span className="font-semibold text-[#183D2B]">Participant access:</span> New Donor, NGO,
+                    and Volunteer demonstration accounts are automatically approved once registration completes.
                   </p>
                 ) : (
                   <p className="text-xs text-[#50544C] pt-1">

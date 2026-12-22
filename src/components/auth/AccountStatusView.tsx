@@ -136,13 +136,13 @@ export const AccountStatusView: React.FC<AccountStatusViewProps> = ({
             </div>
             <p className="text-sm text-[#252923] font-medium">
               {user.verified
-                ? 'Your organization or courier account is verified by a FoodBridge administrator.'
+                ? 'Your participant account is approved and active for FoodBridge operations.'
                 : user.reviewHold ? 'Contact the administrator to request a review.'
                 : 'Awaiting administrator approval before restricted food operations are unlocked.'}
             </p>
             <p className="text-xs text-[#50544C]">
               {user.verified
-                ? 'You can now use the verified features in your portal.'
+                ? 'You can now use all operational features in your portal.'
                 : user.reviewHold ? 'Your account has read-only access.'
                 : 'New accounts remain pending until reviewed through server-side administrative approval.'}
             </p>
