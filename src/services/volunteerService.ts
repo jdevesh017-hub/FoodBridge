@@ -12,6 +12,11 @@ import { DOCUMENTED_SAFETY_THRESHOLDS, isControlledTemperatureStorage } from './
 
 // Haversine distance calculator in kilometers
 export function calculateDistanceKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  return Math.round(haversineKm(lat1, lon1, lat2, lon2) * 10) / 10;
+}
+
+// Keep full precision for metre-scale movement filtering.
+export function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const R = 6371; // Earth's radius in km
   const dLat = ((lat2 - lat1) * Math.PI) / 180;
   const dLon = ((lon2 - lon1) * Math.PI) / 180;
@@ -22,7 +27,7 @@ export function calculateDistanceKm(lat1: number, lon1: number, lat2: number, lo
       Math.sin(dLon / 2) *
       Math.sin(dLon / 2);
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return Math.round(R * c * 10) / 10;
+  return R * c;
 }
 
 export class VolunteerService {

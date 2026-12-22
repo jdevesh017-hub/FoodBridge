@@ -52,6 +52,19 @@ describe('Realtime refresh hints', () => {
     stop();
   });
 
+  it('delivers GPS hints only on the private account channel and ignores late hints', async () => {
+    const { channels, subscribe, refresh } = setup();
+    const stop = subscribe({ id: 'n', role: 'ngo' }, refresh);
+    await vi.advanceTimersByTimeAsync(0);
+    const account = channels.get('fb:user:n')!;
+    expect(channels.get('fb:pool:ngo')!.gps).toBeUndefined();
+    account.gps();
+    stop();
+    account.gps();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(refresh.mock.calls).toEqual([['gps']]);
+  });
+
   it('reconciles after reconnect and ignores timers and late callbacks after logout', async () => {
     const { channels, subscribe, refresh } = setup();
     const stop = subscribe({ id: 'v', role: 'volunteer' }, refresh);

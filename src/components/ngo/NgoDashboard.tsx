@@ -1325,7 +1325,7 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
                         <p className="text-xs text-[#50544C]">
                           <span className="font-mono font-semibold text-[#252923]">{effectiveKg} kg</span>
                           {` · ${lot.donorName}`}
-                          {approxDist !== null ? ` · ~${approxDist.toFixed(1)} km est.` : ''}
+                          {approxDist !== null ? ` · ~${approxDist.toFixed(1)} km straight-line` : ''}
                         </p>
                       </div>
 
@@ -1444,10 +1444,10 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
                   onChange={(e) => setMaxDistanceKm(Number(e.target.value))}
                   className="min-h-[38px] px-3 py-1.5 bg-[#F7F6F0] border border-[#E2DFD2] rounded-lg text-[#252923] text-base sm:text-xs"
                 >
-                  <option value={5}>Within 5 km (est.)</option>
-                  <option value={10}>Within 10 km (est.)</option>
-                  <option value={25}>Within 25 km (est.)</option>
-                  <option value={50}>Within 50 km (est.)</option>
+                  <option value={5}>Within 5 km (straight-line)</option>
+                  <option value={10}>Within 10 km (straight-line)</option>
+                  <option value={25}>Within 25 km (straight-line)</option>
+                  <option value={50}>Within 50 km (straight-line)</option>
                   <option value={1000}>Any distance</option>
                 </select>
 
@@ -1863,18 +1863,10 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
                       <div className="pt-3 border-t border-[#E2DFD2] space-y-3">
                         <p className="text-xs font-semibold text-[#183D2B]">Delivery Progress</p>
                         <DeliveryStepper status={claim.status} />
-                        {claim.donorLat && claim.donorLng && claim.ngoLat && claim.ngoLng && (
-                          <div className="h-48 w-full rounded-lg overflow-hidden border border-[#E2DFD2]">
+                        {claim.ngoLat != null && claim.ngoLng != null && (
+                          <div className="w-full rounded-lg overflow-hidden border border-[#E2DFD2]">
                             <React.Suspense fallback={<MapFallback />}>
-                              <DeliveryRouteMap
-                                donorLat={claim.donorLat}
-                                donorLng={claim.donorLng}
-                                donorName={claim.donorName}
-                                ngoLat={claim.ngoLat}
-                                ngoLng={claim.ngoLng}
-                                ngoName={claim.reservedByNgoName || ngoName}
-                                status={claim.status}
-                              />
+                              <DeliveryRouteMap donation={claim} />
                             </React.Suspense>
                           </div>
                         )}
@@ -2139,7 +2131,7 @@ export const NgoDashboard: React.FC<NgoDashboardProps> = ({
                   </p>
                   {getApproxDistanceKm(inspectDonation) !== null && (
                     <p className="text-[11px] text-[#50544C]">
-                      ~{getApproxDistanceKm(inspectDonation)!.toFixed(1)} km est. straight-line
+                      ~{getApproxDistanceKm(inspectDonation)!.toFixed(1)} km straight-line
                     </p>
                   )}
                 </div>

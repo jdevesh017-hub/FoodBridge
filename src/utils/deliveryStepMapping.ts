@@ -23,7 +23,6 @@ export interface DeliveryStepInfo {
   isComplete: boolean;
   isCancelled: boolean;
   isException: boolean;
-  courierLocationPhase: 'donor' | 'midpoint' | 'ngo' | null;
 }
 
 /**
@@ -41,7 +40,6 @@ export function getDeliveryStepInfo(status: DonationStatus): DeliveryStepInfo {
         isComplete: false,
         isCancelled: false,
         isException: false,
-        courierLocationPhase: null,
       };
 
     case 'reserved':
@@ -52,7 +50,6 @@ export function getDeliveryStepInfo(status: DonationStatus): DeliveryStepInfo {
         isComplete: false,
         isCancelled: false,
         isException: false,
-        courierLocationPhase: 'donor',
       };
 
     case 'assigned':
@@ -64,7 +61,6 @@ export function getDeliveryStepInfo(status: DonationStatus): DeliveryStepInfo {
         isComplete: false,
         isCancelled: false,
         isException: false,
-        courierLocationPhase: 'donor',
       };
 
     case 'picked_up':
@@ -76,7 +72,6 @@ export function getDeliveryStepInfo(status: DonationStatus): DeliveryStepInfo {
         isComplete: false,
         isCancelled: false,
         isException: false,
-        courierLocationPhase: 'midpoint',
       };
 
     case 'awaiting_ngo_confirmation':
@@ -87,7 +82,6 @@ export function getDeliveryStepInfo(status: DonationStatus): DeliveryStepInfo {
         isComplete: false,
         isCancelled: false,
         isException: false,
-        courierLocationPhase: 'ngo',
       };
 
     case 'delivered':
@@ -98,7 +92,6 @@ export function getDeliveryStepInfo(status: DonationStatus): DeliveryStepInfo {
         isComplete: true,
         isCancelled: false,
         isException: false,
-        courierLocationPhase: 'ngo',
       };
 
     case 'cancelled_by_donor':
@@ -111,7 +104,6 @@ export function getDeliveryStepInfo(status: DonationStatus): DeliveryStepInfo {
         isComplete: false,
         isCancelled: true,
         isException: true,
-        courierLocationPhase: null,
       };
 
     case 'pickup_failed':
@@ -123,7 +115,6 @@ export function getDeliveryStepInfo(status: DonationStatus): DeliveryStepInfo {
         isComplete: false,
         isCancelled: false,
         isException: true,
-        courierLocationPhase: null,
       };
 
     case 'disputed':
@@ -134,7 +125,6 @@ export function getDeliveryStepInfo(status: DonationStatus): DeliveryStepInfo {
         isComplete: true,
         isCancelled: false,
         isException: true,
-        courierLocationPhase: 'ngo',
       };
 
     default: {
@@ -146,64 +136,7 @@ export function getDeliveryStepInfo(status: DonationStatus): DeliveryStepInfo {
         isComplete: false,
         isCancelled: false,
         isException: false,
-        courierLocationPhase: null,
       };
     }
   }
-}
-
-/**
- * Validates whether a numerical coordinate is safe and valid (non-zero, finite).
- */
-export function isValidCoordinate(coord: unknown): coord is number {
-  return typeof coord === 'number' && !Number.isNaN(coord) && Number.isFinite(coord) && coord !== 0;
-}
-
-export interface RouteCoordinates {
-  donor: [number, number];
-  ngo: [number, number];
-  courier: [number, number];
-}
-
-/**
- * Calculates donor, NGO, and dynamic courier positions based on status.
- * Returns null if coordinates on either side are missing or invalid,
- * preventing any invented or fake coordinates.
- */
-export function getDeliveryRouteCoordinates(
-  donorLat: number | undefined | null,
-  donorLng: number | undefined | null,
-  ngoLat: number | undefined | null,
-  ngoLng: number | undefined | null,
-  status: DonationStatus
-): RouteCoordinates | null {
-  if (
-    !isValidCoordinate(donorLat) ||
-    !isValidCoordinate(donorLng) ||
-    !isValidCoordinate(ngoLat) ||
-    !isValidCoordinate(ngoLng)
-  ) {
-    return null;
-  }
-
-  const donor: [number, number] = [donorLat, donorLng];
-  const ngo: [number, number] = [ngoLat, ngoLng];
-  const stepInfo = getDeliveryStepInfo(status);
-
-  let courier: [number, number];
-  switch (stepInfo.courierLocationPhase) {
-    case 'donor':
-      courier = donor;
-      break;
-    case 'midpoint':
-      courier = [(donorLat + ngoLat) / 2, (donorLng + ngoLng) / 2];
-      break;
-    case 'ngo':
-      courier = ngo;
-      break;
-    default:
-      courier = donor;
-  }
-
-  return { donor, ngo, courier };
 }

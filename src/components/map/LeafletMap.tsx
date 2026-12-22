@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
-import 'leaflet/dist/leaflet.css';
+import { useCartoMap, accuracyCircle, mapButton } from './useCartoMap';
+import { type DeviceFix, point } from '../../utils/deviceLocation';
 import { FoodDonation } from '../../types';
 import { escapeHtml } from '../../utils/escapeHtml';
 
@@ -11,23 +12,6 @@ interface LeafletMapProps {
   centerLat?: number;
   centerLng?: number;
   zoom?: number;
-  showRouteForDonation?: FoodDonation | null;
-}
-
-let hasWarnedMissingCartoKey = false;
-
-function isValidCoord(lat?: number | null, lng?: number | null): boolean {
-  return (
-    typeof lat === 'number' &&
-    typeof lng === 'number' &&
-    !isNaN(lat) &&
-    !isNaN(lng) &&
-    !(lat === 0 && lng === 0) &&
-    lat >= -90 &&
-    lat <= 90 &&
-    lng >= -180 &&
-    lng <= 180
-  );
 }
 
 export const LeafletMap: React.FC<LeafletMapProps> = ({
@@ -37,109 +21,49 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
   centerLat,
   centerLng,
   zoom = 13,
-  showRouteForDonation,
 }) => {
-  const mapContainerRef = useRef<HTMLDivElement>(null);
-  const mapInstanceRef = useRef<L.Map | null>(null);
-  const markersLayerRef = useRef<L.LayerGroup | null>(null);
-  const routeLayerRef = useRef<L.Polyline | null>(null);
-  const [tileError, setTileError] = useState(false);
+  const { map, adjusted, canvas, locateMe, locating, message } = useCartoMap();
+  const [device, setDevice] = useState<DeviceFix>();
+  const pins = useRef(new Map<string, L.Marker>());
+  const previousSelection = useRef<string | undefined>(undefined);
+  const select = useRef(onSelectDonation);
+  select.current = onSelectDonation;
 
-  const cartoApiKey = import.meta.env.VITE_CARTO_API_KEY;
+  const recenter = React.useCallback(() => {
+    if (!map) return;
+    const bounds = L.latLngBounds([]);
+    pins.current.forEach(marker => bounds.extend(marker.getLatLng()));
+    const center = point(centerLat, centerLng);
+    if (center) bounds.extend(center);
+    if (bounds.isValid()) map.fitBounds(bounds, { padding: [36, 44], maxZoom: 15, animate: false });
+    else map.fitWorld({ animate: false });
+    adjusted.current = false;
+  }, [map, centerLat, centerLng, adjusted]);
 
   useEffect(() => {
-    if (!mapContainerRef.current) return;
-    let isDisposed = false;
+    if (!map) return;
+    const fit = () => { if (!adjusted.current && !selectedDonationId) recenter(); };
+    map.on('resize', fit);
+    return () => { map.off('resize', fit); };
+  }, [map, adjusted, selectedDonationId, recenter]);
 
-    const firstValid = donations.find((d) => isValidCoord(d.donorLat, d.donorLng));
-    const initialLat = isValidCoord(centerLat, centerLng)
-      ? (centerLat as number)
-      : firstValid
-      ? firstValid.donorLat
-      : 19.076;
-    const initialLng = isValidCoord(centerLat, centerLng)
-      ? (centerLng as number)
-      : firstValid
-      ? firstValid.donorLng
-      : 72.8777;
-
-    if (!mapInstanceRef.current) {
-      const map = L.map(mapContainerRef.current, {
-        center: [initialLat, initialLng],
-        zoom,
-        zoomControl: true,
-        scrollWheelZoom: true,
-        zoomAnimation: false,
-        fadeAnimation: false,
-      });
-
-      // Warm, muted OpenStreetMap CartoDB Voyager tiles for clean editorial look
-      if (cartoApiKey) {
-        const tileLayer = L.tileLayer(
-          `https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png?key=${encodeURIComponent(cartoApiKey)}`,
-          {
-            attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
-            maxZoom: 19,
-          }
-        );
-        tileLayer.on('tileerror', () => {
-          if (!isDisposed) setTileError(true);
-        });
-        tileLayer.addTo(map);
-      } else if (!hasWarnedMissingCartoKey) {
-        console.warn('Map tiles need a CARTO API key — see README');
-        hasWarnedMissingCartoKey = true;
-      }
-
-      mapInstanceRef.current = map;
-      markersLayerRef.current = L.layerGroup().addTo(map);
-    }
-
-    const resizeObserver = new ResizeObserver(() => {
-      if (!isDisposed && mapInstanceRef.current) {
-        try {
-          mapInstanceRef.current.invalidateSize(false);
-        } catch {
-          // Ignore resize events fired during teardown
-        }
-      }
-    });
-
-    if (mapContainerRef.current) {
-      resizeObserver.observe(mapContainerRef.current);
-    }
-
-    return () => {
-      isDisposed = true;
-      resizeObserver.disconnect();
-      if (mapInstanceRef.current) {
-        try {
-          mapInstanceRef.current.stop();
-          mapInstanceRef.current.off();
-          mapInstanceRef.current.remove();
-        } catch {
-          // Ignore teardown errors if container already detached
-        }
-        mapInstanceRef.current = null;
-        markersLayerRef.current = null;
-        routeLayerRef.current = null;
-      }
-    };
-  }, [cartoApiKey]);
-
-  // Update markers and route when donations change
   useEffect(() => {
-    const map = mapInstanceRef.current;
-    const markersLayer = markersLayerRef.current;
-    if (!map || !markersLayer) return;
+    if (!map || !device) return;
+    const layer = L.layerGroup().addTo(map);
+    accuracyCircle(device).addTo(layer);
+    L.circleMarker([device.lat, device.lng], { color: 'white', fillColor: '#183D2B', fillOpacity: 1, radius: 8 })
+      .bindTooltip('My location').addTo(layer);
+    return () => { layer.remove(); };
+  }, [map, device]);
 
-    markersLayer.clearLayers();
+  useEffect(() => {
+    if (!map) return;
+    const markers = pins.current;
+    return () => { markers.clear(); };
+  }, [map]);
 
-    if (routeLayerRef.current) {
-      routeLayerRef.current.remove();
-      routeLayerRef.current = null;
-    }
-
+  useEffect(() => {
+    if (!map) return;
     // Helper for custom SVG pin
     const createPinIcon = (color: string, label: string, isSelected: boolean) => {
       const size = isSelected ? 38 : 30;
@@ -157,23 +81,42 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       });
     };
 
-    const bounds = L.latLngBounds([]);
-    let selectedTarget: FoodDonation | null = null;
+    const removed = new Set(pins.current.keys());
+    let changed = false;
 
     donations.forEach((donation) => {
-      if (!isValidCoord(donation.donorLat, donation.donorLng)) return;
+      if (!point(donation.donorLat, donation.donorLng)) return;
       const isSelected = donation.id === selectedDonationId;
-      if (isSelected) selectedTarget = donation;
       const pinColor = donation.status === 'available' ? '#183D2B' : '#C77A54';
 
-      const marker = L.marker([donation.donorLat, donation.donorLng], {
-        icon: createPinIcon(pinColor, donation.foodName, isSelected),
-      });
+      removed.delete(donation.id);
+      let marker = pins.current.get(donation.id);
+      const position: L.LatLngTuple = [donation.donorLat, donation.donorLng];
+      if (!marker) {
+        marker = L.marker(position, {
+          title: donation.foodName,
+          icon: createPinIcon(pinColor, donation.foodName, isSelected),
+        }).addTo(map);
+        const id = donation.id;
+        marker.on('click', () => select.current?.(id));
+        pins.current.set(id, marker);
+        changed = true;
+      } else {
+        if (!marker.getLatLng().equals(position)) {
+          marker.setLatLng(position);
+          changed = true;
+        }
+        const icon = createPinIcon(pinColor, donation.foodName, isSelected);
+        if ((marker.options.icon as L.DivIcon).options.html !== icon.options.html) {
+          marker.options.title = donation.foodName;
+          marker.setIcon(icon);
+        }
+      }
 
       const effectiveKg = donation.quantity.pickupConfirmedKg || donation.quantity.measuredKg || donation.quantity.donorEstimatedKg;
 
-      marker.bindPopup(`
-        <div style="font-family: 'Plus Jakarta Sans', sans-serif; font-size: 13px; min-width: 200px; padding: 2px;">
+      const html = `
+        <div style="font-family: 'Plus Jakarta Sans', sans-serif; font-size: 13px; max-width: 200px; padding: 2px;">
           <p style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: #647C50; margin: 0 0 2px 0;">
             ${escapeHtml(donation.donorType)} · ${escapeHtml(donation.status.toUpperCase())}
           </p>
@@ -192,91 +135,39 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
             Holding: ${escapeHtml(donation.safety.storageCondition.replace('_', ' '))} (${donation.safety.temperatureCelsius ?? '--'}°C)
           </p>
         </div>
-      `);
-
-      marker.on('click', () => {
-        if (onSelectDonation) onSelectDonation(donation.id);
-      });
-
-      markersLayer.addLayer(marker);
-      bounds.extend([donation.donorLat, donation.donorLng]);
+      `;
+      if (!marker.getPopup()) marker.bindPopup(html);
+      else if (marker.getPopup()?.getContent() !== html) marker.setPopupContent(html);
     });
 
-    if (isValidCoord(centerLat, centerLng)) {
-      bounds.extend([centerLat as number, centerLng as number]);
+    removed.forEach(id => {
+      pins.current.get(id)?.remove();
+      pins.current.delete(id);
+    });
+
+    const selected = selectedDonationId && pins.current.get(selectedDonationId);
+    if (selected && selectedDonationId !== previousSelection.current) {
+      map.setView(selected.getLatLng(), Math.max(zoom, 15), { animate: false });
+      adjusted.current = true;
+      selected.openPopup();
+    } else if (map.getZoom() === undefined || (!adjusted.current && (changed || removed.size))) {
+      recenter();
     }
-
-    map.invalidateSize(false);
-
-    // Render delivery route polyline if a donation with NGO coordinates is selected
-    if (
-      showRouteForDonation &&
-      isValidCoord(showRouteForDonation.donorLat, showRouteForDonation.donorLng) &&
-      isValidCoord(showRouteForDonation.ngoLat, showRouteForDonation.ngoLng)
-    ) {
-      const latlngs: [number, number][] = [
-        [showRouteForDonation.donorLat, showRouteForDonation.donorLng],
-        [showRouteForDonation.ngoLat!, showRouteForDonation.ngoLng!],
-      ];
-
-      const routeLine = L.polyline(latlngs, {
-        color: '#C77A54',
-        weight: 4,
-        dashArray: '6, 8',
-        opacity: 0.9,
-      }).addTo(map);
-
-      // Add recipient NGO marker
-      const ngoMarker = L.marker([showRouteForDonation.ngoLat!, showRouteForDonation.ngoLng!], {
-        icon: createPinIcon('#C77A54', showRouteForDonation.reservedByNgoName || 'NGO Recipient', true),
-      }).bindPopup(`
-        <div style="font-family: 'Plus Jakarta Sans', sans-serif; font-size: 13px;">
-          <p style="font-size: 10px; color: #C77A54; text-transform: uppercase; font-weight: bold;">Destination Facility</p>
-          <h4 style="font-size: 15px; font-weight: bold; color: #183D2B; margin: 2px 0;">${escapeHtml(showRouteForDonation.reservedByNgoName || 'Community Kitchen')}</h4>
-          <p style="font-size: 12px; color: #50544C; margin: 0;">${escapeHtml(showRouteForDonation.ngoAddress || '')}</p>
-        </div>
-      `);
-      markersLayer.addLayer(ngoMarker);
-
-      routeLayerRef.current = routeLine;
-      bounds.extend([showRouteForDonation.ngoLat!, showRouteForDonation.ngoLng!]);
-      map.fitBounds(bounds, { padding: [40, 40], animate: false });
-    } else if (selectedTarget) {
-      const target = selectedTarget as FoodDonation;
-      const targetZoom = Math.min(16, Math.max(map.getZoom() || zoom, 14));
-      map.setView([target.donorLat, target.donorLng], targetZoom, { animate: false });
-    } else if (bounds.isValid()) {
-      map.fitBounds(bounds, { padding: [30, 30], maxZoom: 14, animate: false });
-    }
-  }, [donations, selectedDonationId, showRouteForDonation, centerLat, centerLng, zoom]);
+    previousSelection.current = selectedDonationId;
+  }, [map, donations, selectedDonationId, zoom, adjusted, recenter]);
 
   return (
-    <div className="relative w-full h-full min-h-[380px] bg-[#E8EDE2] rounded-lg overflow-hidden border border-[#E2DFD2] shadow-xs">
-      <div ref={mapContainerRef} className="w-full h-full" />
-      {/* Fallback Notice when CARTO API key is missing or tiles fail to load */}
-      {(!cartoApiKey || tileError) && (
-        <div
-          role="status"
-          className="absolute top-3 left-3 right-3 z-[1000] bg-white/95 backdrop-blur-xs px-3.5 py-2 rounded text-xs shadow-sm border border-[#E2DFD2] flex items-center gap-2 text-[#252923]"
-        >
-          <span className="w-2 h-2 rounded-full bg-[#C77A54] shrink-0" aria-hidden="true" />
-          <span>
-            {!cartoApiKey
-              ? 'Map tiles need a CARTO API key — see README'
-              : 'Map tiles could not load right now — use the food list to view locations and reserve.'}
-          </span>
-        </div>
-      )}
-      {/* Legend Overlay */}
-      <div className="absolute bottom-3 left-3 z-[1000] bg-white/90 backdrop-blur-xs px-3 py-2 rounded text-[11px] shadow-sm border border-[#E2DFD2] flex items-center gap-3">
-        <div className="flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-full bg-[#183D2B]"></span>
-          <span className="text-[#252923]">Available Surplus</span>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-full bg-[#C77A54]"></span>
-          <span className="text-[#252923]">Reserved / Active Run</span>
-        </div>
+    <div className="flex flex-col h-full w-full bg-[#F7F6F0] rounded-lg overflow-hidden border border-[#E2DFD2]">
+      <div className="flex-1 min-h-0">{canvas('Donation pickups')}</div>
+      <div className="flex items-center flex-wrap gap-2 p-2 text-xs text-[#183D2B]">
+        <button type="button" className={mapButton} disabled={locating} onClick={() => locateMe(setDevice)}>
+          {locating ? 'Locating…' : 'My location'}
+        </button>
+        <button type="button" className={mapButton} onClick={recenter}>Recenter</button>
+        {device && <span>GPS ±{Math.ceil(device.accuracy)} m</span>}
+        <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-[#183D2B]" />Available</span>
+        <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-[#C77A54]" />Reserved</span>
+        {message && <span role="alert">{message}</span>}
       </div>
     </div>
   );

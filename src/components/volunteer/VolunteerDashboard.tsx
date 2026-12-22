@@ -1494,7 +1494,7 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
                         <p className="text-xs text-[#50544C]">
                           <span className="font-mono font-semibold text-[#252923]">{effectiveKg} kg</span>
                           {` · ${task.donorName} → ${task.reservedByNgoName || 'Recipient NGO'}`}
-                          {hasDistance ? ` · ~${task.distanceKm.toFixed(1)} km est.` : ''}
+                          {hasDistance ? ` · ~${task.distanceKm.toFixed(1)} km straight-line` : ''}
                           {` · Pickup by ${deadlineStr}`}
                         </p>
                       </div>
@@ -1586,7 +1586,7 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
                 >
                   {distanceOptions.map((km) => (
                     <option key={km} value={km}>
-                      Within {km} km (est.)
+                      Within {km} km (straight-line)
                       {km === defaultRadiusKm && defaultRadiusKm > 0 ? ' — Your radius' : ''}
                     </option>
                   ))}
@@ -2115,23 +2115,14 @@ export const VolunteerDashboard: React.FC<VolunteerDashboardProps> = ({
                             <span>{showRouteMap ? 'Hide Route Map' : 'Show Route Map'}</span>
                           </button>
                           <span className="text-[11px] text-[#50544C]">
-                            Status-based route overview (simulated stage position, not live GPS tracking)
+                            {isSupabaseMode ? 'Pickup, drop-off and optional GPS sharing' : 'Demo · No live sharing'}
                           </span>
                         </div>
 
                         {showRouteMap && (
                           <div className="rounded-xl border border-[#E2DFD2] overflow-hidden">
                             <React.Suspense fallback={<MapFallback />}>
-                              <DeliveryRouteMap
-                                donorLat={activeRun.donorLat}
-                                donorLng={activeRun.donorLng}
-                                donorName={activeRun.donorName}
-                                ngoLat={activeRun.ngoLat}
-                                ngoLng={activeRun.ngoLng}
-                                ngoName={activeRun.reservedByNgoName || 'Recipient NGO'}
-                                status={activeRun.status}
-                                className="h-[260px] sm:h-[300px]"
-                              />
+                              <DeliveryRouteMap donation={activeRun} volunteer />
                             </React.Suspense>
                           </div>
                         )}

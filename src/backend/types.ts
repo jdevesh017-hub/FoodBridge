@@ -1,3 +1,4 @@
+import type { DeliveryGps } from './supabase/deliveryGps';
 import {
   AuditEvent,
   DietaryTag,
@@ -271,9 +272,11 @@ export interface IAsyncPublicImpactGateway {
 }
 
 export type RefreshScope = 'impact' | { id: string; role: Exclude<UserRole, 'public'> };
-export type RefreshReason = 'account' | 'pool' | 'demand' | 'impact';
+export type RefreshReason = 'account' | 'pool' | 'demand' | 'impact' | 'gps';
 
 export interface IBackendProvider {
+  readonly gps?: DeliveryGps;
+  saveLocationPin?(id: string, lat: number, lng: number): Promise<void>;
   subscribeRefresh?(scope: RefreshScope, refresh: (reason: RefreshReason) => void): () => void;
   getActiveCount?(role: Exclude<UserRole, 'public'>, id: string): Promise<number>;
   readonly mode: BackendMode;

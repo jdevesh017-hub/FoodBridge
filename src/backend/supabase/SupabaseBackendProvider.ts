@@ -1,3 +1,4 @@
+import { createDeliveryGps } from './deliveryGps';
 import { createRefreshSubscriber } from './realtimeRefresh';
 import { CLAIMED_ACTIVE_STATUSES, DELIVERY_ACTIVE_STATUSES, DONOR_ACTIVE_STATUSES } from '../activeStatuses';
 import { SupabaseClient } from '@supabase/supabase-js';
@@ -89,6 +90,7 @@ function throwIfSupabaseError(
 export class SupabaseBackendProvider implements IBackendProvider {
   public readonly mode = 'supabase' as const;
   public readonly client: SupabaseClient;
+  public readonly gps: ReturnType<typeof createDeliveryGps>;
   public readonly subscribeRefresh: ReturnType<typeof createRefreshSubscriber>;
 
   constructor(
@@ -104,7 +106,13 @@ export class SupabaseBackendProvider implements IBackendProvider {
     }
   ) {
     this.client = createFoodBridgeSupabaseClient(config, options);
+    this.gps = createDeliveryGps(this.client);
     this.subscribeRefresh = createRefreshSubscriber(this.client);
+  }
+
+  async saveLocationPin(id: string, lat: number, lng: number) {
+    const { error } = await this.client.rpc('save_location_pin', { p_user: id, p_lat: lat, p_lng: lng });
+    throwIfSupabaseError(error, 'Failed to update location');
   }
 
   // Shared pages have a sidebar but no dashboard supplying its count.
@@ -529,6 +537,7 @@ export class SupabaseBackendProvider implements IBackendProvider {
     },
 
     signOut: async () => {
+      await this.gps.stopSharing();
       const { error } = await this.client.auth.signOut();
       if (error) {
         // Always ensure local token is cleared even if remote session already expired

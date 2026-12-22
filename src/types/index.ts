@@ -195,6 +195,7 @@ export interface FoodDonation {
   ngoLat?: number;
   ngoLng?: number;
 
+  assignmentId?: string;
   assignedVolunteerId?: string;
   assignedVolunteerName?: string;
   volunteerPhone?: string;

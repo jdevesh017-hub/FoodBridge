@@ -2,6 +2,10 @@ import React, { useState } from 'react';
 import { CheckCircle2, Clock, RefreshCw, ShieldCheck, Building2, MapPin, Mail, Phone } from 'lucide-react';
 import { UserProfile } from '../../types';
 
+import { getBackendProviderAsync } from '../../backend/runtimeLoader';
+
+const LocationPickerMap = React.lazy(() => import('../map/LocationPickerMap'));
+
 interface AccountStatusViewProps {
   user: UserProfile;
   isSupabaseMode: boolean;
@@ -21,6 +25,24 @@ export const AccountStatusView: React.FC<AccountStatusViewProps> = ({
   onRefreshStatus,
   onGoToPortal,
 }) => {
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState('');
+  const savePin = async (lat: number, lng: number) => {
+    setSaving(true);
+    try {
+      const provider = await getBackendProviderAsync();
+      if (!provider.saveLocationPin) throw new Error();
+      await provider.saveLocationPin(user.id, lat, lng);
+      setEditing(false);
+      setNotice('Location saved.');
+      await onRefreshStatus?.();
+    } catch {
+      setNotice('Could not save your location. Check your connection and try again.');
+    } finally {
+      setSaving(false);
+    }
+  };
   const [refreshing, setRefreshing] = useState(false);
 
   const handleRefresh = async () => {
@@ -193,6 +215,22 @@ export const AccountStatusView: React.FC<AccountStatusViewProps> = ({
             <dd className="text-[#252923]">{user.address}</dd>
           </div>
         </dl>
+        {isSupabaseMode && (
+          <div className="mt-4 space-y-3 text-xs text-[#50544C]">
+            <p>{user.role === 'volunteer' ? 'Your saved pin sets the center for nearby pickups.' :
+              'Changes apply to future ' + (user.role === 'donor' ? 'pickups' : 'deliveries') + ' only. Keep the pin at your registered address.'}</p>
+            {editing ? (
+              <React.Suspense fallback={<p>Loading map…</p>}>
+                <LocationPickerMap initialLat={user.lat} initialLng={user.lng} saving={saving}
+                  onCancel={() => { setEditing(false); setNotice(''); }} onConfirm={savePin} />
+              </React.Suspense>
+            ) : (
+              <button type="button" className="min-h-10 rounded-lg bg-[#183D2B] px-4 font-semibold text-white cursor-pointer"
+                onClick={() => { setEditing(true); setNotice(''); }}>Adjust saved pin</button>
+            )}
+            {notice && <p role="status">{notice}</p>}
+          </div>
+        )}
       </div>
 
 

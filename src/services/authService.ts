@@ -81,8 +81,8 @@ export class AuthService {
       ngoRegistrationNumber: params.ngoRegistrationNumber?.trim(),
       phone: params.phone.trim(),
       address: params.address.trim(),
-      lat: Math.round(params.lat * 10000) / 10000,
-      lng: Math.round(params.lng * 10000) / 10000,
+      lat: Math.round(params.lat * 1_000_000) / 1_000_000,
+      lng: Math.round(params.lng * 1_000_000) / 1_000_000,
       verified: false, // Explicit: pending verification, not automatically verified!
       isDemoUser: false,
       serviceRadiusKm: params.serviceRadiusKm || (params.role === 'volunteer' ? 10 : undefined),

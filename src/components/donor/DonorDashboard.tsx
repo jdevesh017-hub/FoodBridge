@@ -156,6 +156,7 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
         if (loadSeqRef.current !== requestSeq) return;
         const scopedRows = rows.filter((d) => d.donorId === donorId);
         setRemoteDonations(scopedRows);
+        setInspectDonation(open => open && (scopedRows.find(d => d.id === open.id) ?? null));
         setLoadError(null);
         const activeLen = scopedRows.filter((d) => ACTIVE_STATUSES.includes(d.status)).length;
         onActiveCountChange?.(activeLen);
@@ -1357,18 +1358,10 @@ export const DonorDashboard: React.FC<DonorDashboardProps> = ({
                 <div className="pt-2.5 border-t border-[#E2DFD2] space-y-2">
                   <p className="text-[#647C50] font-semibold uppercase tracking-wider text-[11px]">Delivery Progress</p>
                   <DeliveryStepper status={inspectDonation.status} />
-                  {inspectDonation.donorLat && inspectDonation.donorLng && inspectDonation.ngoLat && inspectDonation.ngoLng ? (
-                    <div className="h-44 w-full rounded-lg overflow-hidden border border-[#E2DFD2] mt-2">
+                  {inspectDonation.ngoLat != null && inspectDonation.ngoLng != null ? (
+                    <div className="w-full rounded-lg overflow-hidden border border-[#E2DFD2] mt-2">
                       <React.Suspense fallback={<div className="h-full w-full bg-[#E8EDE2]" />}>
-                        <DeliveryRouteMap
-                          donorLat={inspectDonation.donorLat}
-                          donorLng={inspectDonation.donorLng}
-                          donorName={inspectDonation.donorName}
-                          ngoLat={inspectDonation.ngoLat}
-                          ngoLng={inspectDonation.ngoLng}
-                          ngoName={inspectDonation.reservedByNgoName}
-                          status={inspectDonation.status}
-                        />
+                        <DeliveryRouteMap donation={inspectDonation} />
                       </React.Suspense>
                     </div>
                   ) : null}

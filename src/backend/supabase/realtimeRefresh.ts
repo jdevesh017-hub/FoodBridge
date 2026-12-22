@@ -29,6 +29,9 @@ export function createRefreshSubscriber(client: SupabaseClient) {
       const channel = client.channel(topic, { config: { private: true } });
       channels.set(topic, channel);
       channel.on('broadcast', { event: 'refresh' }, () => schedule(reason));
+      if (reason === 'account') {
+        channel.on('broadcast', { event: 'gps' }, () => { if (!disposed) refresh('gps'); });
+      }
       if (reason === 'account' && scope !== 'impact' && scope.role === 'ngo') {
         channel.on('broadcast', { event: 'demand' }, () => schedule('demand'));
       }

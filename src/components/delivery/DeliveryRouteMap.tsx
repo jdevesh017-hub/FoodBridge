@@ -1,248 +1,128 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
-import 'leaflet/dist/leaflet.css';
-import { DonationStatus } from '../../types';
-import { getDeliveryRouteCoordinates, getDeliveryStepInfo } from '../../utils/deliveryStepMapping';
-import { escapeHtml } from '../../utils/escapeHtml';
+import { resolveBackendMode } from '../../backend/config';
+import { useDeliveryGps } from '../../hooks/useDeliveryGps';
+import { haversineKm } from '../../services/volunteerService';
+import type { FoodDonation } from '../../types';
+import { point, type DeviceFix } from '../../utils/deviceLocation';
+import { accuracyCircle, mapButton, pin, useCartoMap } from '../map/useCartoMap';
 
-export interface DeliveryRouteMapProps {
-  donorLat?: number | null;
-  donorLng?: number | null;
-  donorName?: string;
-  ngoLat?: number | null;
-  ngoLng?: number | null;
-  ngoName?: string;
-  status: DonationStatus;
-  className?: string;
+interface Props {
+  donation: FoodDonation;
+  volunteer?: boolean;
 }
 
-/**
- * DeliveryRouteMap
- * Lazy-loadable Leaflet map rendering a live transit route.
- *
- * Rules:
- * - Dashed polyline from donor lat/lng to NGO lat/lng.
- * - Marker position dynamically matches status (at donor when assigned, midpoint when picked_up, NGO when delivered).
- * - If lat/lng are missing on either side, returns null - never invents fake coordinates.
- * - Respects prefers-reduced-motion.
- */
-export const DeliveryRouteMap: React.FC<DeliveryRouteMapProps> = ({
-  donorLat,
-  donorLng,
-  donorName = 'Donor Kitchen',
-  ngoLat,
-  ngoLng,
-  ngoName = 'NGO Distribution Center',
-  status,
-  className = '',
-}) => {
-  const mapContainerRef = useRef<HTMLDivElement>(null);
-  const mapInstanceRef = useRef<L.Map | null>(null);
-  const layersGroupRef = useRef<L.LayerGroup | null>(null);
-  const [tileError, setTileError] = useState(false);
+export default function DeliveryRouteMap({ donation, volunteer = false }: Props) {
+  const pickup = point(donation.donorLat, donation.donorLng);
+  const destination = point(donation.ngoLat, donation.ngoLng);
+  if (!pickup || !destination) return <p>Delivery locations unavailable.</p>;
+  const demo = resolveBackendMode() === 'local_demo';
+  const active = ['assigned', 'arrived_at_donor', 'picked_up', 'in_transit'].includes(donation.status);
+  const assignment = active && !demo ? donation.assignmentId : undefined;
+  // Remount on assignment or consent eligibility changes, including arrival.
+  return <TripMap key={assignment ?? donation.id} {...{ donation, volunteer, pickup, destination, assignment, demo }} />;
+}
 
-  const routeCoords = getDeliveryRouteCoordinates(donorLat, donorLng, ngoLat, ngoLng, status);
+function TripMap({ donation, volunteer, pickup, destination, assignment, demo }: Props & {
+  pickup: [number, number]; destination: [number, number]; assignment?: string; demo: boolean;
+}) {
+  const { map, adjusted, canvas, locateMe, locating, message } = useCartoMap();
+  const { reading, sharing, status, online, toggle } = useDeliveryGps(assignment, !!volunteer);
+  const [device, setDevice] = useState<DeviceFix>();
+  const fitted = useRef(false);
+  const volunteerMarker = useRef<L.Marker | null>(null);
+  const accuracy = useRef<L.Circle | null>(null);
+  const [pLat, pLng] = pickup;
+  const [nLat, nLng] = destination;
+  const collecting = ['reserved', 'assigned', 'arrived_at_donor'].includes(donation.status);
+  const target = collecting ? pickup : destination;
+  const local = !sharing ? device : undefined;
+  const current = reading ?? (volunteer ? local : undefined);
+  const distance = current && haversineKm(current.lat, current.lng, ...target);
+
+  const recenter = useCallback(() => {
+    if (!map) return;
+    const bounds = L.latLngBounds([[pLat, pLng], [nLat, nLng]]);
+    if (reading) bounds.extend([reading.lat, reading.lng]);
+    map.fitBounds(bounds, { paddingTopLeft: [44, 32], paddingBottomRight: [32, 55], maxZoom: 16, animate: false });
+    // Leaflet also emits zoomstart for a programmatic fit.
+    adjusted.current = false;
+  }, [map, adjusted, pLat, pLng, nLat, nLng, reading]);
 
   useEffect(() => {
-    // If coordinates are missing on either side, don't initialize Leaflet
-    if (!mapContainerRef.current || !routeCoords) return;
-    let isDisposed = false;
+    if (!map) return;
+    const layer = L.layerGroup().addTo(map);
+    L.marker([pLat, pLng], { icon: pin('P'), title: 'Donor pickup' }).bindTooltip('Donor pickup').addTo(layer);
+    L.marker([nLat, nLng], { icon: pin('N'), title: 'NGO destination' }).bindTooltip('NGO destination').addTo(layer);
+    return () => { layer.remove(); };
+  }, [map, pLat, pLng, nLat, nLng]);
 
-    if (!mapInstanceRef.current) {
-      const map = L.map(mapContainerRef.current, {
-        center: routeCoords.donor,
-        zoom: 13,
-        zoomControl: true,
-        scrollWheelZoom: false,
-        zoomAnimation: false,
-        fadeAnimation: false,
-      });
-
-      // Warm, muted CartoDB Voyager tiles matching brand tone
-      const cartoApiKey = import.meta.env.VITE_CARTO_API_KEY;
-      if (cartoApiKey) {
-        const tileLayer = L.tileLayer(
-          `https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png?key=${encodeURIComponent(cartoApiKey)}`,
-          {
-            attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
-            maxZoom: 19,
-          }
-        );
-        tileLayer.on('tileerror', () => {
-          if (!isDisposed) setTileError(true);
-        });
-        tileLayer.addTo(map);
-      }
-
-      mapInstanceRef.current = map;
-      layersGroupRef.current = L.layerGroup().addTo(map);
-    }
-
-    const resizeObserver = new ResizeObserver(() => {
-      if (!isDisposed && mapInstanceRef.current) {
-        try {
-          mapInstanceRef.current.invalidateSize(false);
-        } catch {
-          // Ignore teardown resize events
-        }
-      }
-    });
-
-    if (mapContainerRef.current) {
-      resizeObserver.observe(mapContainerRef.current);
-    }
-
-    return () => {
-      isDisposed = true;
-      resizeObserver.disconnect();
-      if (mapInstanceRef.current) {
-        try {
-          mapInstanceRef.current.stop();
-          mapInstanceRef.current.off();
-          mapInstanceRef.current.remove();
-        } catch {
-          // Ignore teardown errors if container already detached
-        }
-        mapInstanceRef.current = null;
-        layersGroupRef.current = null;
-      }
-    };
-  }, [routeCoords !== null]);
-
-  // Update map contents when coordinates or status changes
   useEffect(() => {
-    const map = mapInstanceRef.current;
-    const layers = layersGroupRef.current;
-    if (!map || !layers || !routeCoords) return;
+    if (!map) return;
+    const fitIfUntouched = () => { if (!adjusted.current) recenter(); };
+    if (map.getZoom() === undefined || (reading && !fitted.current)) fitIfUntouched();
+    if (reading) fitted.current = true;
+    map.on('resize', fitIfUntouched);
+    return () => { map.off('resize', fitIfUntouched); };
+  }, [map, adjusted, recenter, reading]);
 
-    layers.clearLayers();
+  useEffect(() => {
+    if (!map || !local) return;
+    const layer = L.layerGroup().addTo(map);
+    accuracyCircle(local).addTo(layer);
+    L.circleMarker([local.lat, local.lng], { color: 'white', fillColor: '#183D2B', radius: 8, fillOpacity: 1 })
+      .bindTooltip('My location').addTo(layer);
+    return () => { layer.remove(); };
+  }, [map, local]);
 
-    const stepInfo = getDeliveryStepInfo(status);
-
-    // 1. Dashed polyline route between donor and NGO
-    const polyline = L.polyline([routeCoords.donor, routeCoords.ngo], {
-      color: '#C77A54',
-      weight: 4,
-      dashArray: '6, 8',
-      opacity: 0.85,
-    });
-    layers.addLayer(polyline);
-
-    // Helper for pin icons using theme colors
-    const createWaypointIcon = (color: string, label: string) => {
-      const svg = `
-        <svg width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <circle cx="14" cy="14" r="11" fill="${color}" stroke="#FFFFFF" stroke-width="2.5" />
-          <circle cx="14" cy="14" r="4" fill="#FFFFFF" />
-        </svg>
-      `;
-      return L.divIcon({
-        className: 'custom-leaflet-marker',
-        html: `<div style="display:flex;align-items:center;justify-content:center;filter:drop-shadow(0 2px 4px rgba(0,0,0,0.25));" title="${escapeHtml(label)}">${svg}</div>`,
-        iconSize: [28, 28],
-        iconAnchor: [14, 14],
-      });
-    };
-
-    // Helper for dynamic courier vehicle marker
-    const createCourierIcon = () => {
-      const svg = `
-        <svg width="34" height="34" viewBox="0 0 34 34" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <circle cx="17" cy="17" r="15" fill="#647C50" stroke="#FFFFFF" stroke-width="2.5" />
-          <path d="M10 18h2m8 0h4m-12 0a2 2 0 104 0m-4 0a2 2 0 114 0m8 0a2 2 0 104 0m-4 0a2 2 0 114 0M8 12h11v6H8zm11 2h4l2 2v2h-6z" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
-      `;
-      return L.divIcon({
-        className: 'custom-leaflet-marker',
-        html: `<div style="display:flex;align-items:center;justify-content:center;filter:drop-shadow(0 2px 6px rgba(24,61,43,0.35)); cursor:pointer;" title="Courier">${svg}</div>`,
-        iconSize: [34, 34],
-        iconAnchor: [17, 17],
-      });
-    };
-
-    // Donor Waypoint Marker (Forest Green #183D2B)
-    const donorMarker = L.marker(routeCoords.donor, {
-      icon: createWaypointIcon('#183D2B', donorName),
-    }).bindPopup(`
-      <div style="font-family:'Plus Jakarta Sans',sans-serif;font-size:12px;padding:2px;">
-        <span style="font-size:10px;text-transform:uppercase;color:#647C50;font-weight:700;">Pickup Location</span>
-        <h4 style="font-family:'Playfair Display',serif;font-size:14px;color:#183D2B;margin:2px 0 0 0;font-weight:700;">${escapeHtml(donorName)}</h4>
-      </div>
-    `);
-    layers.addLayer(donorMarker);
-
-    // NGO Waypoint Marker (Terracotta #C77A54)
-    const ngoMarker = L.marker(routeCoords.ngo, {
-      icon: createWaypointIcon('#C77A54', ngoName),
-    }).bindPopup(`
-      <div style="font-family:'Plus Jakarta Sans',sans-serif;font-size:12px;padding:2px;">
-        <span style="font-size:10px;text-transform:uppercase;color:#C77A54;font-weight:700;">Drop-off Location</span>
-        <h4 style="font-family:'Playfair Display',serif;font-size:14px;color:#183D2B;margin:2px 0 0 0;font-weight:700;">${escapeHtml(ngoName)}</h4>
-      </div>
-    `);
-    layers.addLayer(ngoMarker);
-
-    // Dynamic Courier Marker (Olive #647C50)
-    const courierMarker = L.marker(routeCoords.courier, {
-      icon: createCourierIcon(),
-      zIndexOffset: 500,
-    }).bindPopup(`
-      <div style="font-family:'Plus Jakarta Sans',sans-serif;font-size:12px;padding:2px;">
-        <span style="font-size:10px;text-transform:uppercase;color:#183D2B;font-weight:700;">Status-Based Route Stage</span>
-        <h4 style="font-size:13px;color:#183D2B;margin:2px 0 0 0;font-weight:700;">${escapeHtml(stepInfo.stepLabel)}</h4>
-        <p style="font-size:11px;color:#50544C;margin:2px 0 0 0;">Phase: ${stepInfo.courierLocationPhase === 'donor' ? 'At Collection Point' : stepInfo.courierLocationPhase === 'midpoint' ? 'En Route to Shelter' : 'At NGO Facility'}</p>
-      </div>
-    `);
-    layers.addLayer(courierMarker);
-
-    // Fit bounds to show both points and courier cleanly
-    const bounds = L.latLngBounds([routeCoords.donor, routeCoords.ngo, routeCoords.courier]);
-    map.fitBounds(bounds, { padding: [36, 36], maxZoom: 15, animate: false });
-  }, [routeCoords, status, donorName, ngoName]);
-
-  // If coordinates are missing on either side, render nothing (render stepper only)
-  if (!routeCoords) {
-    return null;
-  }
+  useEffect(() => {
+    if (!map || !reading) {
+      volunteerMarker.current?.remove();
+      accuracy.current?.remove();
+      volunteerMarker.current = accuracy.current = null;
+      return;
+    }
+    const position: L.LatLngTuple = [reading.lat, reading.lng];
+    volunteerMarker.current ??= L.marker(position, { icon: pin('V'), title: 'Volunteer GPS', zIndexOffset: 500 })
+      .bindTooltip('Volunteer GPS').addTo(map);
+    accuracy.current ??= accuracyCircle(reading).addTo(map);
+    volunteerMarker.current.setLatLng(position);
+    accuracy.current.setLatLng(position).setRadius(reading.accuracy);
+  }, [map, reading]);
 
   return (
-    <div
-      className={`relative w-full h-full min-h-[220px] bg-[#E8EDE2] rounded-lg overflow-hidden border border-[#E2DFD2] shadow-2xs ${className}`}
-      role="region"
-      aria-label="Delivery route map showing transit path from donor to NGO facility"
-    >
-      <div ref={mapContainerRef} className="w-full h-full" />
-      {/* Fallback Notice when CARTO API key is missing or tiles fail */}
-      {(!import.meta.env.VITE_CARTO_API_KEY || tileError) && (
-        <div
-          role="status"
-          className="absolute top-2.5 left-2.5 right-2.5 z-[1000] bg-white/95 backdrop-blur-xs px-3 py-1.5 rounded text-xs shadow-xs border border-[#E2DFD2] flex items-center gap-2 text-[#252923]"
-        >
-          <span className="w-2 h-2 rounded-full bg-[#C77A54] shrink-0" aria-hidden="true" />
-          <span>
-            {!import.meta.env.VITE_CARTO_API_KEY
-              ? 'Map tiles need a CARTO API key — see README'
-              : 'Map tiles could not load — route waypoints remain visible based on delivery status.'}
-          </span>
+    <section aria-label="Delivery map" className="bg-[#F7F6F0] text-xs text-[#252923]">
+      <div className="h-[246px] sm:h-[300px]">{canvas('Pickup, destination and volunteer location')}</div>
+      <div className="space-y-2.5 p-3">
+        <div className="flex items-center flex-wrap gap-x-3 gap-y-1 font-semibold">
+          <span className="text-[#183D2B]">P · Pickup</span>
+          <span className="text-[#994A2C]">N · NGO</span>
+          {reading && <span className="text-[#526633]">V · Volunteer</span>}
         </div>
-      )}
-      {/* Route Legend */}
-      <div className="absolute bottom-2.5 left-2.5 z-[1000] bg-white/95 backdrop-blur-xs px-2.5 py-1.5 rounded text-[10px] sm:text-[11px] shadow-xs border border-[#E2DFD2] flex items-center gap-2.5 pointer-events-none">
-        <div className="flex items-center gap-1">
-          <span className="w-2 h-2 rounded-full bg-[#183D2B]" aria-hidden="true" />
-          <span className="text-[#252923]">Kitchen</span>
+        <div role="status" className="leading-relaxed">
+          <strong className="text-[#183D2B]">{demo ? 'Demo · No live sharing' : assignment ? status : 'Tracking inactive'}</strong>
+          {reading && <> · GPS ±{Math.ceil(reading.accuracy)} m · Updated {new Date(reading.timestamp).toLocaleTimeString()}</>}
+          {local && <p>My location · ±{Math.ceil(local.accuracy)} m · {new Date(local.timestamp).toLocaleTimeString()} · Private</p>}
+          {distance !== undefined && <p>{distance.toFixed(2)} km straight-line to {collecting ? 'pickup' : 'NGO'}</p>}
+          {message && <p>{message}</p>}
         </div>
-        <div className="flex items-center gap-1">
-          <span className="w-2 h-2 rounded-full bg-[#647C50]" aria-hidden="true" />
-          <span className="text-[#252923]">Courier</span>
+        <div className="flex flex-wrap gap-2">
+          {volunteer && assignment && (
+            <button type="button" disabled={!sharing && (!online || locating)} onClick={() => { setDevice(undefined); toggle(); }}
+              className={`min-h-10 px-3 py-2 rounded-lg font-semibold text-white cursor-pointer disabled:opacity-60 ${sharing ? 'bg-[#994A2C]' : 'bg-[#183D2B]'}`}>
+              {sharing ? 'Stop Sharing' : 'Start Sharing'}
+            </button>
+          )}
+          {!sharing && <button type="button" className={mapButton} disabled={locating} onClick={() => locateMe(setDevice)}>{locating ? 'Locating…' : 'My location'}</button>}
+          <button type="button" className={mapButton} onClick={recenter}>Recenter</button>
+          <a className={mapButton + ' inline-flex items-center'} target="_blank" rel="noopener noreferrer"
+            href={`https://www.google.com/maps/dir/?api=1&destination=${target.join(',')}`}>Open in Google Maps</a>
         </div>
-        <div className="flex items-center gap-1">
-          <span className="w-2 h-2 rounded-full bg-[#C77A54]" aria-hidden="true" />
-          <span className="text-[#252923]">Shelter</span>
-        </div>
+        {volunteer && assignment && <p className="leading-relaxed text-[#50544C]">
+          Only this donor and NGO can follow you. Keep this map open. Locking your phone or switching apps may pause GPS.
+          Closing the map or reaching the NGO ends sharing. Offline readings expire within one minute.
+        </p>}
       </div>
-    </div>
+    </section>
   );
-};
-
-export default DeliveryRouteMap;
+}

@@ -139,7 +139,7 @@ describe('Phase 4 Redesigned NGO Portal', () => {
     expect(html).toContain('Request Food');
     expect(html).toContain('All Food Categories');
     expect(html).toContain('All Dietary Requirements');
-    expect(html).toContain('Within 25 km (est.)');
+    for (const km of [5, 10, 25, 50]) expect(html).toContain('Within ' + km + ' km (straight-line)');
     expect(html).toContain('More Filters');
     expect(html).toContain('Reset Filters');
     expect(html).toContain('View Details');
@@ -274,10 +274,12 @@ describe('Phase 4 Redesigned NGO Portal', () => {
     const leafletSrc = fs.readFileSync(path.join(rootDir, 'src/components/map/LeafletMap.tsx'), 'utf-8');
     const routeSrc = fs.readFileSync(path.join(rootDir, 'src/components/delivery/DeliveryRouteMap.tsx'), 'utf-8');
 
-    expect(leafletSrc).toContain('zoomAnimation: false');
-    expect(leafletSrc).toContain('mapInstanceRef.current.stop()');
-    expect(leafletSrc).toContain('tileerror');
-    expect(routeSrc).toContain('zoomAnimation: false');
-    expect(routeSrc).toContain('mapInstanceRef.current.stop()');
+    const shared = fs.readFileSync(path.join(rootDir, 'src/components/map/useCartoMap.tsx'), 'utf-8');
+    expect(leafletSrc).toContain('useCartoMap()');
+    expect(routeSrc).toContain('useCartoMap()');
+    expect(shared).toContain('zoomAnimation: false');
+    expect(shared).toContain('map.stop()');
+    expect(shared).toContain('map.remove()');
+    expect(shared).toContain('tileerror');
   });
 });

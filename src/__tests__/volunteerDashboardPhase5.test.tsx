@@ -236,7 +236,8 @@ describe('Phase 5 Redesigned Volunteer Portal', () => {
     expect(assignedHtml).not.toContain('Verify &amp; Confirm Pickup');
     expect(assignedHtml).not.toContain('Report Failed Pickup');
     expect(assignedHtml).not.toContain('Report Issue');
-    expect(assignedHtml).toContain('not live GPS tracking');
+    expect(assignedHtml).toContain('Demo · No live sharing');
+    expect(assignedHtml).not.toContain('Start Sharing');
 
     // Stage 2: arrived_at_donor
     expect(volunteerService.confirmArrivalAtDonor(target.id, regVol.id, regVol.fullName).success).toBe(true);
@@ -404,7 +405,8 @@ describe('Phase 5 Redesigned Volunteer Portal', () => {
     expect(html).toContain('Call NGO');
     expect(html).toContain('Estimated Distance');
     expect(html).toContain('Calculated holding deadline');
-    expect(html).toContain('simulated stage position');
+    expect(html).toContain('Demo · No live sharing');
+    expect(html).not.toContain('Start Sharing');
   });
 
   it('Lifecycle regression: cancellation clears previous volunteer, prevents concurrent double acceptance, and blocks expired/unsafe/delivered/disputed reassignment', () => {

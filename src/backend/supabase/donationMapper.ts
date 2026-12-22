@@ -180,6 +180,7 @@ export function mapSupabaseDonationRow(row: Record<string, any>): FoodDonation {
     ngoAddress: effectiveReservation?.ngo_address,
     ngoLat: toNum(effectiveReservation?.ngo_lat),
     ngoLng: toNum(effectiveReservation?.ngo_lng),
+    assignmentId: effectiveAssignment?.status === 'active' ? effectiveAssignment.id : undefined,
     assignedVolunteerId: effectiveAssignment?.volunteer_id,
     assignedVolunteerName: effectiveAssignment?.volunteer_name_snapshot,
     volunteerPhone: effectiveAssignment?.volunteer_phone_snapshot ?? undefined,

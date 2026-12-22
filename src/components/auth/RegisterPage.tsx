@@ -1,3 +1,4 @@
+import { locate, point } from '../../utils/deviceLocation';
 import React, { useEffect, useState, Suspense } from 'react';
 import {
   ArrowLeft,
@@ -143,32 +144,23 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
     setErrorMessage(null);
   };
 
-  const handleGetCurrentLocation = () => {
-    if (!navigator.geolocation) {
-      setErrorMessage(
-        'Location detection is unavailable in this browser. Select your location on the map or enter coordinates under advanced options.'
-      );
-      return;
-    }
-
+  const [accuracy, setAccuracy] = useState<number>();
+  const handleGetCurrentLocation = async () => {
     setIsLocating(true);
     setErrorMessage(null);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setIsLocating(false);
-        setLat(pos.coords.latitude.toFixed(4));
-        setLng(pos.coords.longitude.toFixed(4));
-        setLocationSource('gps');
-        onShowToast('Current location selected.', 'success');
-      },
-      () => {
-        setIsLocating(false);
-        setErrorMessage(
-          'Could not access your current location. Please use Select on Map or enter coordinates under advanced options.'
-        );
-      },
-      { timeout: 8000 }
-    );
+    try {
+      const fix = await locate();
+      setLat(fix.lat.toFixed(6));
+      setLng(fix.lng.toFixed(6));
+      setAccuracy(Math.ceil(fix.accuracy));
+      setLocationSource('gps');
+      setShowMapPicker(false);
+      onShowToast('Current location selected.', 'success');
+    } catch (error) {
+      setErrorMessage((error as Error).message);
+    } finally {
+      setIsLocating(false);
+    }
   };
 
   const handleMapConfirm = (pickedLat: number, pickedLng: number) => {
@@ -253,8 +245,8 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
         ngoRegistrationNumber: selectedRole === 'ngo' ? ngoRegNo.trim() : undefined,
         phone: phone.trim(),
         address: address.trim(),
-        lat: Math.round(parsedLat * 10000) / 10000,
-        lng: Math.round(parsedLng * 10000) / 10000,
+        lat: Math.round(parsedLat * 1_000_000) / 1_000_000,
+        lng: Math.round(parsedLng * 1_000_000) / 1_000_000,
         serviceRadiusKm: selectedRole === 'volunteer' ? serviceRadius : undefined,
       };
 
@@ -325,7 +317,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
   const selectedRoleMeta = ROLE_OPTIONS.find((r) => r.id === selectedRole) || ROLE_OPTIONS[0];
   const parsedLatNum = parseFloat(lat);
   const parsedLngNum = parseFloat(lng);
-  const hasCoordinates = !isNaN(parsedLatNum) && !isNaN(parsedLngNum) && lat.trim() !== '' && lng.trim() !== '';
+  const hasCoordinates = !!point(parsedLatNum, parsedLngNum) && lat.trim() !== '' && lng.trim() !== '';
 
   return (
     <div className="min-h-[calc(100vh-44px)] bg-[#F7F6F0] flex flex-col">
@@ -742,7 +734,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                     <button
                       type="button"
                       onClick={handleGetCurrentLocation}
-                      disabled={isLocating}
+                      disabled={isLocating || showMapPicker}
                       className="min-h-[40px] px-3.5 py-2 text-xs font-semibold text-[#183D2B] bg-[#E8EDE2] hover:bg-[#dce3d4] rounded-lg transition-colors inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                     >
                       <Navigation className="w-3.5 h-3.5" aria-hidden="true" />
@@ -752,6 +744,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                     <button
                       type="button"
                       onClick={() => setShowMapPicker(!showMapPicker)}
+                      disabled={isLocating}
                       aria-expanded={showMapPicker}
                       className="min-h-[40px] px-3.5 py-2 text-xs font-semibold text-[#183D2B] bg-white border border-[#E2DFD2] hover:bg-[#E8EDE2]/50 rounded-lg transition-colors inline-flex items-center gap-1.5 cursor-pointer"
                     >
@@ -768,7 +761,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                         <span>
                           Location selected
                           {locationSource === 'gps'
-                            ? ' (GPS)'
+                            ? ' (GPS ±' + accuracy + ' m)'
                             : locationSource === 'map'
                             ? ' (Map pin)'
                             : ''}
@@ -837,7 +830,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                         <input
                           id="reg-lat"
                           type="number"
-                          step="0.0001"
+                          step="any"
                           placeholder="e.g. 19.0760"
                           value={lat}
                           onChange={(e) => {
@@ -854,7 +847,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                         <input
                           id="reg-lng"
                           type="number"
-                          step="0.0001"
+                          step="any"
                           placeholder="e.g. 72.8777"
                           value={lng}
                           onChange={(e) => {

@@ -3,8 +3,6 @@ import { DonationStatus } from '../types';
 import {
   DELIVERY_STEPS,
   getDeliveryStepInfo,
-  getDeliveryRouteCoordinates,
-  isValidCoordinate,
 } from '../utils/deliveryStepMapping';
 
 describe('deliveryStepMapping Utility', () => {
@@ -98,48 +96,9 @@ describe('deliveryStepMapping Utility', () => {
     expect(disputed.isException).toBe(true);
   });
 
-  describe('Route Coordinates Calculation', () => {
-    const donorLat = 13.0827;
-    const donorLng = 80.2707;
-    const ngoLat = 13.0604;
-    const ngoLng = 80.2496;
-
-    it('positions courier marker dynamically according to status', () => {
-      // Step 1 / 2: Courier starts at donor location
-      const assignedRoute = getDeliveryRouteCoordinates(donorLat, donorLng, ngoLat, ngoLng, 'assigned');
-      expect(assignedRoute).not.toBeNull();
-      expect(assignedRoute?.courier).toEqual([donorLat, donorLng]);
-
-      // Step 3: In transit courier is at midpoint
-      const transitRoute = getDeliveryRouteCoordinates(donorLat, donorLng, ngoLat, ngoLng, 'picked_up');
-      expect(transitRoute).not.toBeNull();
-      expect(transitRoute?.courier[0]).toBeCloseTo((donorLat + ngoLat) / 2);
-      expect(transitRoute?.courier[1]).toBeCloseTo((donorLng + ngoLng) / 2);
-
-      // Step 4: Delivered courier is at NGO
-      const deliveredRoute = getDeliveryRouteCoordinates(donorLat, donorLng, ngoLat, ngoLng, 'delivered');
-      expect(deliveredRoute).not.toBeNull();
-      expect(deliveredRoute?.courier).toEqual([ngoLat, ngoLng]);
-    });
-
-    it('does not crash on missing or invalid lat/lng and returns null', () => {
-      expect(getDeliveryRouteCoordinates(undefined, donorLng, ngoLat, ngoLng, 'assigned')).toBeNull();
-      expect(getDeliveryRouteCoordinates(donorLat, undefined, ngoLat, ngoLng, 'assigned')).toBeNull();
-      expect(getDeliveryRouteCoordinates(donorLat, donorLng, undefined, ngoLng, 'assigned')).toBeNull();
-      expect(getDeliveryRouteCoordinates(donorLat, donorLng, ngoLat, undefined, 'assigned')).toBeNull();
-      expect(getDeliveryRouteCoordinates(null, null, null, null, 'assigned')).toBeNull();
-      expect(getDeliveryRouteCoordinates(0, donorLng, ngoLat, ngoLng, 'assigned')).toBeNull();
-      expect(getDeliveryRouteCoordinates(NaN, donorLng, ngoLat, ngoLng, 'assigned')).toBeNull();
-    });
-
-    it('validates coordinates using isValidCoordinate', () => {
-      expect(isValidCoordinate(13.0827)).toBe(true);
-      expect(isValidCoordinate(-74.006)).toBe(true);
-      expect(isValidCoordinate(0)).toBe(false);
-      expect(isValidCoordinate(NaN)).toBe(false);
-      expect(isValidCoordinate(Infinity)).toBe(false);
-      expect(isValidCoordinate(undefined)).toBe(false);
-      expect(isValidCoordinate('13.0827')).toBe(false);
-    });
+  it('never derives a courier position from a delivery status', () => {
+    for (const status of allStatuses) {
+      expect(getDeliveryStepInfo(status)).not.toHaveProperty('courierLocationPhase');
+    }
   });
 });
