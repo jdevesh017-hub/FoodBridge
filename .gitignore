@@ -8,6 +8,7 @@ coverage/
 .env.local
 !.env.example
 !.env.staging.example
+.vercel/
 supabase/.temp/
 supabase/.branches/
 
